@@ -1,10 +1,5 @@
+import config as cfg
 import pandas as pd
-import numpy as np
-
-CAT_COLS = ["zip_area", "channel", "delivery", "marriage"]
-
-# purchase_segment bands, used to rebuild the ordinal from the purchase amount
-SEG_BINS = [0, 100, 200, 350, 500, 750, 1000, np.inf]
 
 
 def handle_zero_variance(
@@ -47,7 +42,7 @@ def parse_segment(df):
     rebuilt = (
         pd.cut(
             pd.to_numeric(df["purchase"], errors="coerce"),
-            bins=SEG_BINS,
+            bins=cfg.SEG_BINS,
             labels=False,
             right=False,
         )
@@ -201,7 +196,7 @@ def clean(df):
     df, log = handle_missing_categories(df, log)
 
     # Nominal categories declared explicitly
-    for c in CAT_COLS + ["email_segment"]:
+    for c in cfg.CAT_COLS + ["email_segment"]:
         df[c] = df[c].astype("category")
 
     return df, ids, log
