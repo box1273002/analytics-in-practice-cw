@@ -59,30 +59,11 @@ def main():
     raw_deploy = load(DEPLOY_FILE)
     inspect_data(raw_train,raw_deploy)
 
-
-    train_clean, _, log1 = clean(raw_train)
-    deploy_clean, _, log2 = clean(raw_deploy)
-
+    train_clean, log = clean(raw_train)
+    deploy_clean, _ = clean(raw_deploy)
     print("\n--- Cleaning log ---")
-    for step, col, why in log1:
+    for step, col, why in log:
         print(f"  {step:18} {col:20} {why}")
-
-    print(f"\ncleaned: {train_clean.shape} and {deploy_clean.shape}")
-    print(
-        "missing kept by design: recency",
-        int(train_clean["recency"].isna().sum()),
-        "| age",
-        int(train_clean["age"].isna().sum()),
-        "| satisfaction",
-        int(train_clean["satisfaction_score"].isna().sum()),
-    )
-
-    # Feature set for modelling: no ID, no purchase_segment_ord (redundant),
-    # no email_segment (that is the treatment, not a covariate)
-    print(f"\nmodel features ({len(MODEL_FEATURES)}):", MODEL_FEATURES)
-    print(
-        "held out: Customer_ID (submission), purchase_segment_ord (report), email_segment (treatment)"
-    )
 
     return train_clean, deploy_clean
 

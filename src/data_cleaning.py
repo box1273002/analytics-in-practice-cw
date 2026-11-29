@@ -219,7 +219,6 @@ def clean(df):
     """
     log = []
     df = df.copy()
-    ids = df.pop("Customer_ID")
 
     df, log = handle_missing_data(df, log)
     df, log = handle_zero_variance(df, log)
@@ -231,4 +230,4 @@ def clean(df):
     for c in cfg.CAT_COLS + ["email_segment"]:
         df[c] = df[c].astype("category")
 
-    return df, ids, log
+    return df, log
