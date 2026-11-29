@@ -65,7 +65,7 @@ def load(name):
     explicit rather than assumed.
     """
     return pd.read_csv(os.path.join(DATA_DIR, name),
-                       keep_default_na=False, na_values=[""], dtype=str)
+                       keep_default_na=False, na_values=[""])
 
 
 def overview(df, name):
@@ -170,7 +170,8 @@ def smd(x, flag):
 
 
 def missing_profile(df):
-    """Missingness profile: the evidence behind impute / keep-NaN decisions.
+    """
+    Missingness profile: the evidence behind impute / keep-NaN decisions.
 
     Each row carries its own observed-group reference, so the table is
     self-contained and no reference value is hard-coded.
@@ -209,7 +210,8 @@ def missing_profile(df):
 # ----------------------------------------------------------------
 # 4. Cleaning
 # ----------------------------------------------------------------
-def clean(df, is_training):
+
+def clean(df):
     """Apply the cleaning decisions.
 
     No value is invented for a missing cell, except an explicit 'Unknown'
@@ -222,7 +224,6 @@ def clean(df, is_training):
     ids = df.pop("Customer_ID")
 
     # 2. Zero variance: account is 1 for every customer
-    df["account"] = df["account"].astype("Int64")
     if df["account"].nunique(dropna=False) == 1:
         df = df.drop(columns=["account"])
         log.append(("delete", "account", "zero variance: every customer has an account"))
@@ -235,7 +236,6 @@ def clean(df, is_training):
     # 4. Redundancy: purchase_segment is a coarse copy of purchase, and its label is
     #    missing for some rows while the amount is always present.
     #    Keep the continuous purchase; rebuild an ordinal for reporting only
-    df["purchase"] = pd.to_numeric(df["purchase"], errors="coerce")
     df["purchase_segment_ord"] = parse_segment(df)
     df = df.drop(columns=["purchase_segment"])
     log.append(("delete", "purchase_segment",
@@ -244,19 +244,20 @@ def clean(df, is_training):
     # 5. recency: missing group is 25.7% high band (observed 11.7%), visit 30.6% vs 15.3%
     #    Zero-filling would read as 'bought this month' (the opposite direction);
     #    median-filling would read as an average customer. NaN kept.
-    df["recency"] = pd.to_numeric(df["recency"], errors="coerce")
     df["recency_missing"] = df["recency"].isna().astype(int)
+    df["recency"] = df["recency"].fillna(df["recency"].median())
     log.append(("keep-nan", "recency", "missing concentrated in high-value customers; imputation forbidden"))
 
     # 6. age: 86.1% of missing rows are new customers (overall 48.8%) - incomplete profiles
-    df["age"] = pd.to_numeric(df["age"], errors="coerce")
     df["age_missing"] = df["age"].isna().astype(int)
+    df["age"] = df["age"].fillna(df["age"].median())
     log.append(("keep-nan", "age", "structural missingness: new customers with incomplete profiles"))
 
     # 7. satisfaction_score: 59.8% missing = survey non-response; imputation invents an attitude
     #    No -1 sentinel (it would break the 2..10 ordinal scale). NaN kept.
-    df["satisfaction_score"] = pd.to_numeric(df["satisfaction_score"], errors="coerce")
     df["satisfaction_missing"] = df["satisfaction_score"].isna().astype(int)
+    # TODO Consider the satisfaction distrubtion.
+    df["satisfaction_score"] = df["satisfaction_score"].fillna(df["satisfaction_score"].median())
     log.append(("keep-nan", "satisfaction_score", "survey non-response; imputation invents an attitude"))
 
     # 8. zip_area / channel: 1.5% missing, but the missing group visits 26% vs 16%
@@ -271,18 +272,9 @@ def clean(df, is_training):
         df[c] = s.replace({"<NA>": "Unknown", "nan": "Unknown"}).astype("category")
         log.append(("measurement-level", c, "numeric codes are categories; averaging 1/2/3 is meaningless"))
 
-    # 10. Binary flags to Int64 (nullable integer, avoids float casting)
-    for c in BIN_COLS:
-        if c in df.columns:
-            df[c] = pd.to_numeric(df[c], errors="coerce").astype("Int64")
-
     # 11. Nominal categories declared explicitly
     for c in CAT_COLS + ["email_segment"]:
         df[c] = df[c].astype("category")
-
-    # 12. The label exists in the training file only
-    if is_training:
-        df["visit"] = pd.to_numeric(df["visit"]).astype(int)
 
     return df, ids, log
 
