@@ -25,15 +25,25 @@ DATA_DIR = os.environ.get("AIP_DATA_DIR", "path/to/dataset")
 TRAIN_FILE = "campaign_data.csv"
 DEPLOY_FILE = "next_campaign.csv"
 
-COST_PER_EMAIL = 3.50                                   # cost per email sent
-SPEND_PER_VISIT = 93.0                                  # average customer spend per visit
-MARGIN = 0.30                                           # gross profit margin
-VALUE_PER_VISIT = SPEND_PER_VISIT * MARGIN              # value per store visit = 28
-BREAKEVEN_PP = COST_PER_EMAIL / VALUE_PER_VISIT * 100   # break-even increment = 12.5pp
+COST_PER_EMAIL = 3.50  # cost per email sent
+# average customer spend per visit
+SPEND_PER_VISIT = 93.0
+MARGIN = 0.30  # gross profit margin
+# value per store visit = 28
+VALUE_PER_VISIT = SPEND_PER_VISIT * MARGIN
+BREAKEVEN_PP = COST_PER_EMAIL / VALUE_PER_VISIT * 100  # break-even increment = 12.5pp
 
 NUM_COLS = ["recency", "purchase", "age", "satisfaction_score", "spend"]
-BIN_COLS = ["mens", "womens", "new_customer", "dependent", "account",
-            "employed", "phone", "payment_card"]
+BIN_COLS = [
+    "mens",
+    "womens",
+    "new_customer",
+    "dependent",
+    "account",
+    "employed",
+    "phone",
+    "payment_card",
+]
 CAT_COLS = ["zip_area", "channel", "delivery", "marriage"]
 
 # purchase_segment bands, used to rebuild the ordinal from the purchase amount
@@ -45,14 +55,17 @@ SEG_BINS = [0, 100, 200, 350, 500, 750, 1000, np.inf]
 # ----------------------------------------------------------------
 def check_data_dir():
     """Fail early with an actionable message instead of a bare FileNotFoundError."""
-    missing = [f for f in (TRAIN_FILE, DEPLOY_FILE)
-               if not os.path.isfile(os.path.join(DATA_DIR, f))]
+    missing = [
+        f
+        for f in (TRAIN_FILE, DEPLOY_FILE)
+        if not os.path.isfile(os.path.join(DATA_DIR, f))
+    ]
     if missing:
         raise FileNotFoundError(
             f"Could not find {', '.join(missing)} in DATA_DIR = {DATA_DIR!r}.\n"
             f"Set the environment variable AIP_DATA_DIR to the folder that holds "
             f"campaign_data.csv and next_campaign.csv, e.g.\n"
-            f"    export AIP_DATA_DIR=\"path/to/dataset\""
+            f'    export AIP_DATA_DIR="path/to/dataset"'
         )
 
 
@@ -64,8 +77,9 @@ def load(name):
     The dataset contains no pseudo-missing codes, but this makes the check
     explicit rather than assumed.
     """
-    return pd.read_csv(os.path.join(DATA_DIR, name),
-                       keep_default_na=False, na_values=[""])
+    return pd.read_csv(
+        os.path.join(DATA_DIR, name), keep_default_na=False, na_values=[""]
+    )
 
 
 def overview(df, name):
@@ -83,14 +97,17 @@ def overview(df, name):
         s = df[c]
         m = s.isna()
         top = s[~m].value_counts().head(3)
-        rows.append({
-            "column": c,
-            "dtype": str(s.dtype),
-            "n_unique": int(s.nunique(dropna=True)),   # 1 = zero variance, n = identifier
-            "n_missing": int(m.sum()),
-            "pct_missing": round(m.mean() * 100, 1),
-            "top_3_values": " | ".join(f"{k}({v:,})" for k, v in top.items()),
-        })
+        rows.append(
+            {
+                "column": c,
+                "dtype": str(s.dtype),
+                # 1 = zero variance, n = identifier
+                "n_unique": int(s.nunique(dropna=True)),
+                "n_missing": int(m.sum()),
+                "pct_missing": round(m.mean() * 100, 1),
+                "top_3_values": " | ".join(f"{k}({v:,})" for k, v in top.items()),
+            }
+        )
     info = pd.DataFrame(rows).set_index("column")
     print("\n--- Column overview ---")
     print(info.to_string(max_colwidth=40))
@@ -106,18 +123,20 @@ def numeric_summary(df, cols):
     num = df[cols].apply(pd.to_numeric, errors="coerce")
     q1, q3 = num.quantile(0.25), num.quantile(0.75)
     iqr = q3 - q1
-    out = pd.DataFrame({
-        "n": num.notna().sum(),
-        "mean": num.mean().round(2),
-        "sd": num.std().round(2),
-        "min": num.min(),
-        "p01": num.quantile(0.01).round(2),
-        "median": num.median(),
-        "p99": num.quantile(0.99).round(2),
-        "max": num.max(),
-        "skew": num.skew().round(2),
-        "n_far_3iqr": ((num < q1 - 3 * iqr) | (num > q3 + 3 * iqr)).sum(),
-    })
+    out = pd.DataFrame(
+        {
+            "n": num.notna().sum(),
+            "mean": num.mean().round(2),
+            "sd": num.std().round(2),
+            "min": num.min(),
+            "p01": num.quantile(0.01).round(2),
+            "median": num.median(),
+            "p99": num.quantile(0.99).round(2),
+            "max": num.max(),
+            "skew": num.skew().round(2),
+            "n_far_3iqr": ((num < q1 - 3 * iqr) | (num > q3 + 3 * iqr)).sum(),
+        }
+    )
     print("\n--- Numeric summary ---")
     print(out.to_string())
     return out
@@ -133,21 +152,35 @@ def parse_segment(df):
     rather than matching the range text ('7) 1,000 +' also carries a thousands
     separator and a space).
     """
-    ord_seg = df["purchase_segment"].str.extract(r"^\s*(\d)\)", expand=False).astype("float")
-    rebuilt = pd.cut(
-        pd.to_numeric(df["purchase"], errors="coerce"),
-        bins=SEG_BINS, labels=False, right=False
-    ) + 1
+    ord_seg = (
+        df["purchase_segment"].str.extract(r"^\s*(\d)\)", expand=False).astype("float")
+    )
+    rebuilt = (
+        pd.cut(
+            pd.to_numeric(df["purchase"], errors="coerce"),
+            bins=SEG_BINS,
+            labels=False,
+            right=False,
+        )
+        + 1
+    )
     return ord_seg.fillna(rebuilt).astype("Int64")
 
 
 def segment_consistency(df):
     """Cross-check the segment label against the band implied by the amount."""
-    lbl = df["purchase_segment"].str.extract(r"^\s*(\d)\)", expand=False).astype("float")
-    reb = pd.cut(
-        pd.to_numeric(df["purchase"], errors="coerce"),
-        bins=SEG_BINS, labels=False, right=False
-    ) + 1
+    lbl = (
+        df["purchase_segment"].str.extract(r"^\s*(\d)\)", expand=False).astype("float")
+    )
+    reb = (
+        pd.cut(
+            pd.to_numeric(df["purchase"], errors="coerce"),
+            bins=SEG_BINS,
+            labels=False,
+            right=False,
+        )
+        + 1
+    )
     both = lbl.notna() & reb.notna()
     return {
         "checked": int(both.sum()),
@@ -185,22 +218,24 @@ def missing_profile(df):
     rows = []
     for c in ["satisfaction_score", "recency", "age", "zip_area", "channel"]:
         m = df[c].isna()
-        rows.append({
-            "column": c,
-            "n_missing": int(m.sum()),
-            "pct": round(m.mean() * 100, 1),
-            "visit_missing": round(y[m].mean() * 100, 1),
-            "visit_observed": round(y[~m].mean() * 100, 1),
-            "gap_pp": round((y[m].mean() - y[~m].mean()) * 100, 1),
-            "flag_auc": round(roc_auc_score(y, m.astype(int)), 3),
-            "new_share": round(new[m].mean() * 100, 1),
-            "new_share_obs": round(new[~m].mean() * 100, 1),
-            "high_band": round(seg[m].ge(5).mean() * 100, 1),
-            "high_band_obs": round(seg[~m].ge(5).mean() * 100, 1),
-            "smd_purchase": round(smd(purchase, m), 2),
-            "spend_if_visit": round(spend[(y == 1) & m].mean(), 1),
-            "spend_if_visit_obs": round(spend[(y == 1) & ~m].mean(), 1),
-        })
+        rows.append(
+            {
+                "column": c,
+                "n_missing": int(m.sum()),
+                "pct": round(m.mean() * 100, 1),
+                "visit_missing": round(y[m].mean() * 100, 1),
+                "visit_observed": round(y[~m].mean() * 100, 1),
+                "gap_pp": round((y[m].mean() - y[~m].mean()) * 100, 1),
+                "flag_auc": round(roc_auc_score(y, m.astype(int)), 3),
+                "new_share": round(new[m].mean() * 100, 1),
+                "new_share_obs": round(new[~m].mean() * 100, 1),
+                "high_band": round(seg[m].ge(5).mean() * 100, 1),
+                "high_band_obs": round(seg[~m].ge(5).mean() * 100, 1),
+                "smd_purchase": round(smd(purchase, m), 2),
+                "spend_if_visit": round(spend[(y == 1) & m].mean(), 1),
+                "spend_if_visit_obs": round(spend[(y == 1) & ~m].mean(), 1),
+            }
+        )
     prof = pd.DataFrame(rows).set_index("column")
     print("\n--- Missingness profile (missing vs observed) ---")
     print(prof.to_string())
@@ -210,6 +245,159 @@ def missing_profile(df):
 # ----------------------------------------------------------------
 # 4. Cleaning
 # ----------------------------------------------------------------
+def handle_zero_variance(
+    df: pd.DataFrame, logs: list[tuple[str, str, str]]
+) -> tuple[pd.DataFrame, list[tuple[str, str, str]]]:
+    """
+    Zero variance: account is 1 for every customer
+    """
+    df = df.copy()
+    if df["account"].nunique(dropna=False) == 1:
+        df = df.drop(columns=["account"])
+        logs.append(
+            ("delete", "account", "zero variance: every customer has an account")
+        )
+    return (df, logs)
+
+
+def handle_target_leakage(
+    df: pd.DataFrame, logs: list[tuple[str, str, str]]
+) -> tuple[pd.DataFrame, list[tuple[str, str, str]]]:
+    """
+    Target leakage: spend is recorded after the campaign; spend>0 implies visit
+    """
+    df = df.copy()
+    if "spend" in df.columns:
+        df = df.drop(columns=["spend"])
+        logs.append(("delete", "spend", "post-outcome variable: spend>0 implies visit"))
+    return (df, logs)
+
+
+def handle_purchase_segment(
+    df: pd.DataFrame, logs: list[tuple[str, str, str]]
+) -> tuple[pd.DataFrame, list[tuple[str, str, str]]]:
+    """
+    Redundancy: purchase_segment is a coarse copy of purchase, and its label is
+    missing for some rows while the amount is always present.
+    Keep the continuous purchase; rebuild an ordinal for reporting only
+    """
+    df = df.copy()
+    df["purchase_segment_ord"] = parse_segment(df)
+    df = df.drop(columns=["purchase_segment"])
+    logs.append(
+        (
+            "delete",
+            "purchase_segment",
+            "coarse copy of purchase; ordinal rebuilt for reporting only",
+        )
+    )
+    return (df, logs)
+
+
+def handle_missing_recency(
+    df: pd.DataFrame, logs: list[tuple[str, str, str]]
+) -> tuple[pd.DataFrame, list[tuple[str, str, str]]]:
+    """
+    recency: missing group is 25.7% high band (observed 11.7%), visit 30.6% vs 15.3%
+       Zero-filling would read as 'bought this month' (the opposite direction);
+       median-filling would read as an average customer.
+       Median filling used as there isn't a better solution. (Performance to be assessed
+       with and without this feature)
+    """
+    df = df.copy()
+    df["recency_missing"] = df["recency"].isna().astype(int)
+    df["recency"] = df["recency"].fillna(df["recency"].median())
+    logs.append(
+        (
+            "median-imputation",
+            "recency",
+            "Missing concentrated in high-value customers, consider dropping feature.",
+        )
+    )
+    return (df, logs)
+
+
+def handle_missing_ages(
+    df: pd.DataFrame, logs: list[tuple[str, str, str]]
+) -> tuple[pd.DataFrame, list[tuple[str, str, str]]]:
+    """
+    age: 86.1% of missing rows are new customers (overall 48.8%) - incomplete profiles
+    Median imputation consider dropping feature.
+    """
+    df = df.copy()
+    df["age_missing"] = df["age"].isna().astype(int)
+    df["age"] = df["age"].fillna(df["age"].median())
+    logs.append(
+        (
+            "median-imputation",
+            "age",
+            "Structural missingness: new customers with incomplete profiles consider dropping feature.",
+        )
+    )
+    return (df, logs)
+
+
+def handle_missing_satisfacation(
+    df: pd.DataFrame, logs: list[tuple[str, str, str]]
+) -> tuple[pd.DataFrame, list[tuple[str, str, str]]]:
+    """
+    satisfaction_score: 59.8% missing = survey non-response; imputation invents an attitude.
+    Consider dropping feature.
+    """
+    df = df.copy()
+    df["satisfaction_missing"] = df["satisfaction_score"].isna().astype(int)
+    df["satisfaction_score"] = df["satisfaction_score"].fillna(
+        df["satisfaction_score"].median()
+    )
+    logs.append(
+        (
+            "median-imputation",
+            "satisfaction_score",
+            "survey non-response; imputation invents an attitude consider dropping feature",
+        )
+    )
+    return (df, logs)
+
+
+def handle_ordinal_categories(
+    df: pd.DataFrame, logs: list[tuple[str, str, str]]
+) -> tuple[pd.DataFrame, list[tuple[str, str, str]]]:
+    """
+    Convert numeric codes to categorical columns.
+    """
+    df = df.copy()
+    for c in ["delivery", "marriage"]:
+        s = pd.to_numeric(df[c], errors="coerce").astype("Int64").astype(str)
+        df[c] = s.replace({"<NA>": "Unknown", "nan": "Unknown"}).astype("category")
+        logs.append(
+            (
+                "measurement-level",
+                c,
+                "numeric codes are categories; averaging 1/2/3 is meaningless",
+            )
+        )
+    return (df, logs)
+
+
+def handle_missing_categories(
+    df: pd.DataFrame, logs: list[tuple[str, str, str]]
+) -> tuple[pd.DataFrame, list[tuple[str, str, str]]]:
+    """
+    zip_area / channel: 1.5% missing, but the missing group visits 26% vs 16%
+        An explicit unknown level is kept instead of the mode
+    """
+    df = df.copy()
+    for c in ["zip_area", "channel"]:
+        df[c] = df[c].fillna("Unknown")
+        logs.append(
+            (
+                "unknown-level",
+                c,
+                "missing group visits 26% vs 16%; blank is a valid level",
+            )
+        )
+    return (df, logs)
+
 
 def clean(df):
     """Apply the cleaning decisions.
@@ -219,60 +407,18 @@ def clean(df):
     """
     log = []
     df = df.copy()
-
-    # 1. Identifier: not a quantity, moved out of the feature set (re-attach on submission)
     ids = df.pop("Customer_ID")
 
-    # 2. Zero variance: account is 1 for every customer
-    if df["account"].nunique(dropna=False) == 1:
-        df = df.drop(columns=["account"])
-        log.append(("delete", "account", "zero variance: every customer has an account"))
+    df, log = handle_zero_variance(df, log)
+    df, log = handle_target_leakage(df, log)
+    df, log = handle_purchase_segment(df, log)
+    df, log = handle_missing_recency(df, log)
+    df, log = handle_missing_ages(df, log)
+    df, log = handle_missing_satisfacation(df, log)
+    df, log = handle_ordinal_categories(df, log)
+    df, log = handle_missing_categories(df, log)
 
-    # 3. Target leakage: spend is recorded after the campaign; spend>0 implies visit
-    if "spend" in df.columns:
-        df = df.drop(columns=["spend"])
-        log.append(("delete", "spend", "post-outcome variable: spend>0 implies visit"))
-
-    # 4. Redundancy: purchase_segment is a coarse copy of purchase, and its label is
-    #    missing for some rows while the amount is always present.
-    #    Keep the continuous purchase; rebuild an ordinal for reporting only
-    df["purchase_segment_ord"] = parse_segment(df)
-    df = df.drop(columns=["purchase_segment"])
-    log.append(("delete", "purchase_segment",
-                "coarse copy of purchase; ordinal rebuilt for reporting only"))
-
-    # 5. recency: missing group is 25.7% high band (observed 11.7%), visit 30.6% vs 15.3%
-    #    Zero-filling would read as 'bought this month' (the opposite direction);
-    #    median-filling would read as an average customer. NaN kept.
-    df["recency_missing"] = df["recency"].isna().astype(int)
-    df["recency"] = df["recency"].fillna(df["recency"].median())
-    log.append(("keep-nan", "recency", "missing concentrated in high-value customers; imputation forbidden"))
-
-    # 6. age: 86.1% of missing rows are new customers (overall 48.8%) - incomplete profiles
-    df["age_missing"] = df["age"].isna().astype(int)
-    df["age"] = df["age"].fillna(df["age"].median())
-    log.append(("keep-nan", "age", "structural missingness: new customers with incomplete profiles"))
-
-    # 7. satisfaction_score: 59.8% missing = survey non-response; imputation invents an attitude
-    #    No -1 sentinel (it would break the 2..10 ordinal scale). NaN kept.
-    df["satisfaction_missing"] = df["satisfaction_score"].isna().astype(int)
-    # TODO Consider the satisfaction distrubtion.
-    df["satisfaction_score"] = df["satisfaction_score"].fillna(df["satisfaction_score"].median())
-    log.append(("keep-nan", "satisfaction_score", "survey non-response; imputation invents an attitude"))
-
-    # 8. zip_area / channel: 1.5% missing, but the missing group visits 26% vs 16%
-    #    An explicit unknown level is kept instead of the mode
-    for c in ["zip_area", "channel"]:
-        df[c] = df[c].fillna("Unknown")
-        log.append(("unknown-level", c, "missing group visits 26% vs 16%; blank is a valid level"))
-
-    # 9. delivery / marriage: numeric codes that are categories; averaging 1/2/3 is meaningless
-    for c in ["delivery", "marriage"]:
-        s = pd.to_numeric(df[c], errors="coerce").astype("Int64").astype(str)
-        df[c] = s.replace({"<NA>": "Unknown", "nan": "Unknown"}).astype("category")
-        log.append(("measurement-level", c, "numeric codes are categories; averaging 1/2/3 is meaningless"))
-
-    # 11. Nominal categories declared explicitly
+    # Nominal categories declared explicitly
     for c in CAT_COLS + ["email_segment"]:
         df[c] = df[c].astype("category")
 
@@ -305,53 +451,94 @@ def main():
     print("\n--- purchase_segment consistency ---")
     for nm, d in (("campaign_data", raw_train), ("next_campaign", raw_deploy)):
         cons = segment_consistency(d)
-        print(f"  {nm:14s} checked {cons['checked']:,} | mismatch {cons['mismatch']} "
-              f"| label missing {cons['label_missing']}")
+        print(
+            f"  {nm:14s} checked {cons['checked']:,} | mismatch {cons['mismatch']} "
+            f"| label missing {cons['label_missing']}"
+        )
 
     print("\n--- Category levels ---")
-    print(raw_train[["zip_area", "channel", "email_segment", "delivery", "marriage"]]
-          .apply(lambda s: sorted(s.dropna().unique())).to_string())
+    print(
+        raw_train[["zip_area", "channel", "email_segment", "delivery", "marriage"]]
+        .apply(lambda s: sorted(s.dropna().unique()))
+        .to_string()
+    )
 
     print("\n--- Duplicates and ID integrity ---")
     print("duplicate Customer_ID:", int(raw_train["Customer_ID"].duplicated().sum()))
-    print("ID overlap between files:", len(set(raw_train["Customer_ID"]) & set(raw_deploy["Customer_ID"])))
+    print(
+        "ID overlap between files:",
+        len(set(raw_train["Customer_ID"]) & set(raw_deploy["Customer_ID"])),
+    )
 
     missing_profile(raw_train)
 
     print("\n--- Treatment arms and class imbalance ---")
     print(raw_train["email_segment"].value_counts().to_string())
-    print(f"positive rate {raw_train['visit'].mean() * 100:.2f}%  "
-          f"imbalance 1:{1 / raw_train['visit'].mean() - 1:.1f}  "
-          f"break-even lift {BREAKEVEN_PP:.1f}pp")
+    print(
+        f"positive rate {raw_train['visit'].mean() * 100:.2f}%  "
+        f"imbalance 1:{1 / raw_train['visit'].mean() - 1:.1f}  "
+        f"break-even lift {BREAKEVEN_PP:.1f}pp"
+    )
 
     # Missing rates should be equal across arms; inequality means missingness
     # is related to the email received (confounding between arm and data quality)
     print("\nMissing rate by arm (should be equal):")
     for c in ["zip_area", "channel", "recency", "age", "satisfaction_score"]:
-        rates = [round(float(raw_train.loc[raw_train["email_segment"] == a, c].isna().mean() * 100), 2)
-                 for a in ["No E-Mail", "Mens E-Mail", "Womens E-Mail"]]
+        rates = [
+            round(
+                float(
+                    raw_train.loc[raw_train["email_segment"] == a, c].isna().mean()
+                    * 100
+                ),
+                2,
+            )
+            for a in ["No E-Mail", "Mens E-Mail", "Womens E-Mail"]
+        ]
         print(f"  {c:20} {rates}")
 
-    train_clean, _, log1 = clean(raw_train, True)
-    deploy_clean, _, log2 = clean(raw_deploy, False)
+    train_clean, _, log1 = clean(raw_train)
+    deploy_clean, _, log2 = clean(raw_deploy)
 
     print("\n--- Cleaning log ---")
     for step, col, why in log1:
         print(f"  {step:18} {col:20} {why}")
 
     print(f"\ncleaned: {train_clean.shape} and {deploy_clean.shape}")
-    print("missing kept by design: recency", int(train_clean["recency"].isna().sum()),
-          "| age", int(train_clean["age"].isna().sum()),
-          "| satisfaction", int(train_clean["satisfaction_score"].isna().sum()))
+    print(
+        "missing kept by design: recency",
+        int(train_clean["recency"].isna().sum()),
+        "| age",
+        int(train_clean["age"].isna().sum()),
+        "| satisfaction",
+        int(train_clean["satisfaction_score"].isna().sum()),
+    )
 
     # Feature set for modelling: no ID, no purchase_segment_ord (redundant),
     # no email_segment (that is the treatment, not a covariate)
-    FEATURES = ["recency", "recency_missing", "purchase", "mens", "womens", "zip_area",
-                "new_customer", "channel", "age", "age_missing", "dependent", "employed",
-                "phone", "delivery", "marriage", "payment_card",
-                "satisfaction_score", "satisfaction_missing"]
+    FEATURES = [
+        "recency",
+        "recency_missing",
+        "purchase",
+        "mens",
+        "womens",
+        "zip_area",
+        "new_customer",
+        "channel",
+        "age",
+        "age_missing",
+        "dependent",
+        "employed",
+        "phone",
+        "delivery",
+        "marriage",
+        "payment_card",
+        "satisfaction_score",
+        "satisfaction_missing",
+    ]
     print(f"\nmodel features ({len(FEATURES)}):", FEATURES)
-    print("held out: Customer_ID (submission), purchase_segment_ord (report), email_segment (treatment)")
+    print(
+        "held out: Customer_ID (submission), purchase_segment_ord (report), email_segment (treatment)"
+    )
 
     return train_clean, deploy_clean
 
