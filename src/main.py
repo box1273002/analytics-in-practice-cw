@@ -14,6 +14,7 @@ from sklearn.metrics import roc_auc_score
 from data_cleaning import clean
 from inspect_data import inspect_data
 from config import *
+from feature_extraction import extract_features, extract_labels
 
 
 # ----------------------------------------------------------------
@@ -65,6 +66,10 @@ def main():
     for step, col, why in log:
         print(f"  {step:18} {col:20} {why}")
 
+    train_feat = extract_features(train_clean)
+    deploy_feat = extract_features(deploy_clean)
+
+    train_labels = extract_labels(train_clean)
     return train_clean, deploy_clean
 
 

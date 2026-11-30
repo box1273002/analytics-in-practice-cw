@@ -28,31 +28,46 @@ BIN_COLS = [
     "phone",
     "payment_card",
 ]
-CAT_COLS = ["zip_area", "channel", "delivery", "marriage"]
+
+# I really don't like this, but I can't think of anything better
+CAT_INFO = [
+    {
+        "name": "zip_area",
+        "dummy": "Unknown"
+    },
+    {
+        "name": "channel",
+        "comb": "Multichannel" 
+    },
+    {
+        "name": "delivery",
+        "comb": "multiple",
+    },
+    {
+        "name": "marriage",
+        "dummy": "other"
+    },
+    {
+        "name": "email_segment",
+        "dummy": "No E-Mail"
+    }
+]
+CAT_COLS = [col["name"] for col in CAT_INFO]
+
 
 # purchase_segment bands, used to rebuild the ordinal from the purchase amount
 SEG_BINS = [0, 100, 200, 350, 500, 750, 1000, np.inf]
 
 
-# Feature set for modelling: no ID, no purchase_segment_ord (redundant),
-# no email_segment (that is the treatment, not a covariate)
-MODEL_FEATURES = [
-    "recency",
-    "recency_missing",
-    "purchase",
-    "mens",
-    "womens",
-    "zip_area",
-    "new_customer",
-    "channel",
-    "age",
-    "age_missing",
-    "dependent",
-    "employed",
-    "phone",
-    "delivery",
-    "marriage",
-    "payment_card",
-    "satisfaction_score",
-    "satisfaction_missing",
-]
+# Feature masks for modelling.
+EXCLUDEABLE_FEATURES = {
+    "identifiers": ["Customer_ID"],
+    "covariate": ["email_segment"],
+    "zero_variance": ["account"],
+    "target": ["spend", "visit"],
+    "median_imputed": ["age", "recency", "satisfaction_score"],
+    "missing_flags": ["age_missing", "recency_missing", "satisfaction_missing"],
+    "coarse": ["purchase_segment_ord"]
+}
+
+

@@ -107,34 +107,6 @@ def handle_missing_data(
 # ----------------------------------------------------------------
 
 
-def handle_zero_variance(
-    df: pd.DataFrame, logs: list[tuple[str, str, str]]
-) -> tuple[pd.DataFrame, list[tuple[str, str, str]]]:
-    """
-    Zero variance: account is 1 for every customer
-    """
-    df = df.copy()
-    if df["account"].nunique(dropna=False) == 1:
-        df = df.drop(columns=["account"])
-        logs.append(
-            ("delete", "account", "zero variance: every customer has an account")
-        )
-    return (df, logs)
-
-
-def handle_target_leakage(
-    df: pd.DataFrame, logs: list[tuple[str, str, str]]
-) -> tuple[pd.DataFrame, list[tuple[str, str, str]]]:
-    """
-    Target leakage: spend is recorded after the campaign; spend>0 implies visit
-    """
-    df = df.copy()
-    if "spend" in df.columns:
-        df = df.drop(columns=["spend"])
-        logs.append(("delete", "spend", "post-outcome variable: spend>0 implies visit"))
-    return (df, logs)
-
-
 def parse_segment(df):
     """
     purchase_segment -> ordinal 1..7; falls back to the band implied by the amount.
@@ -221,13 +193,11 @@ def clean(df):
     df = df.copy()
 
     df, log = handle_missing_data(df, log)
-    df, log = handle_zero_variance(df, log)
-    df, log = handle_target_leakage(df, log)
     df, log = handle_purchase_segment(df, log)
     df, log = handle_ordinal_categories(df, log)
 
     # Nominal categories declared explicitly
-    for c in cfg.CAT_COLS + ["email_segment"]:
+    for c in cfg.CAT_COLS:
         df[c] = df[c].astype("category")
 
     return df, log
