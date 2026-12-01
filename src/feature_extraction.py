@@ -1,6 +1,7 @@
 import pandas as pd
 import numpy as np
 import config as cfg
+import numpy.typing as npt
 
 
 def onehot_encode_categories(df: pd.DataFrame):
@@ -32,7 +33,7 @@ def exclude_features(df: pd.DataFrame, exclude_types: list[str] = None) -> pd.Da
     return df
 
 
-def extract_features(df: pd.DataFrame, exclude_types: list[str] = None) -> np.ndarray:
+def extract_features(df: pd.DataFrame, exclude_types: list[str] = None) -> npt.NDArray:
     df = df.copy()
     df = exclude_features(df,exclude_types)
     df = onehot_encode_categories(df)
@@ -40,5 +41,5 @@ def extract_features(df: pd.DataFrame, exclude_types: list[str] = None) -> np.nd
     print("\n".join(df.columns))
     return np.asarray(df)
 
-def extract_labels(df: pd.DataFrame) -> np.ndarray:
+def extract_labels(df: pd.DataFrame) -> npt.NDArray:
     return np.asarray(df["visit"])

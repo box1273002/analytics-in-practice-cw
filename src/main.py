@@ -15,10 +15,11 @@ from data_cleaning import clean
 from inspect_data import inspect_data
 from config import *
 from feature_extraction import extract_features, extract_labels
+from training import evaluate_models
 
 
 # ----------------------------------------------------------------
-# 2. Load and inspect
+# Data Loading
 # ----------------------------------------------------------------
 def check_data_dir():
     """Fail early with an actionable message instead of a bare FileNotFoundError."""
@@ -52,7 +53,7 @@ def load(name):
 
 
 # ----------------------------------------------------------------
-# 5. Pipeline
+# Pipeline
 # ----------------------------------------------------------------
 def main():
     check_data_dir()
@@ -70,6 +71,7 @@ def main():
     deploy_feat = extract_features(deploy_clean)
 
     train_labels = extract_labels(train_clean)
+    evaluate_models(train_feat, train_labels)
     return train_clean, deploy_clean
 
 
