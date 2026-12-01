@@ -5,6 +5,11 @@ from models.tree_models import train_random_forest, train_decision_tree, train_x
 from sklearn.metrics import accuracy_score, precision_recall_curve
 from itertools import product
 from typing import Dict
+import hashlib
+import json
+from pathlib import Path
+import os
+import numpy as np 
 
 EVAL_MODELS = [
     ("random_forest", train_random_forest, {
@@ -16,9 +21,23 @@ EVAL_MODELS = [
         "learning_rate": [0.001, 0.01, 0.05, 0.1]
     })
 ]
+RESULTS_DIR = Path(__file__).parent.parent / "results"
 
-def get_model_statistics(y_true, y_pred) -> Dict:
-    pass
+def get_dump_path(model, hash_id: str):
+    return RESULTS_DIR / model / f"{hash_id}.json"
+
+def get_run_hash(identity: Dict) -> tuple[str, bool]:
+    hash_id = hashlib.sha256(
+        json.dumps(identity, sort_keys=True, default=str).encode()
+    ).hexdigest()[:12]
+    exists =  os.path.isfile(get_dump_path(identity["model"], hash_id))
+    return hash_id, exists
+
+def dump_result(hash_id: str, result: Dict):
+    dump_path = get_dump_path(result["model"],hash_id)
+    dump_path.parent.mkdir(parents=True,exist_ok=True)
+    dump_path.write_text(json.dumps(result,sort_keys=True,indent=4))
+
 
 def evaluate_models(X: npt.NDArray, y: npt.NDArray):
     # Splitting between training and (test + eval)
@@ -29,7 +48,6 @@ def evaluate_models(X: npt.NDArray, y: npt.NDArray):
         X_test, y_test, test_size=0.5, random_state=42, stratify=y_test
     )
 
-    results = []
     for name, train, opts in EVAL_MODELS:
         if opts:
             keys = opts.keys()
@@ -40,14 +58,19 @@ def evaluate_models(X: npt.NDArray, y: npt.NDArray):
         else:
             param_combinations = [{}]
         for params in param_combinations:
+            identity = {
+                "model": name,
+                **params
+            }
+            hash, exists = get_run_hash(identity)
+            if exists:
+                print(f"Skipping {name}, Params: {params}")
+                continue
             print(f"Training {name}, Params: {params}")
-            results.append(
-                {
-                    "model": name,
-                    "predictions": train(X_train, y_train, X_test, params),
-                    **params,
-                }
-            )
-    print(results)
+            result = {
+                **identity,
+                "predictions": train(X_train, y_train, X_test, params).tolist()
+            }
+            dump_result(hash, result)
 
     
