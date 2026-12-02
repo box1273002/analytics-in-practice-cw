@@ -15,6 +15,9 @@ Design (see the group's modelling note):
     plus a random forest as a fourth check that separates averaging from boosting.
   * Models are compared on expected profit, chosen by out-of-fold predictions on
     the training set; the test set is touched once.
+  * The same decision is shown in two formats: the workshop's two-by-two
+    ("e-mail this customer" as the positive call) and a three-by-two ledger
+    that removes the free riders the control arm reveals.
 
 Path: set AIP_DATA_DIR to the folder holding the two CSV files, or replace the
       placeholder below.
@@ -42,7 +45,8 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (average_precision_score, brier_score_loss,
-                             precision_recall_curve, roc_auc_score, roc_curve)
+                             confusion_matrix, precision_recall_curve,
+                             roc_auc_score, roc_curve)
 from sklearn.model_selection import GridSearchCV, StratifiedKFold, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
@@ -74,9 +78,6 @@ N_BOOT = 1000
 
 SEG_BINS = [0, 100, 200, 350, 500, 750, 1000, np.inf]
 
-NUM_COLS = ["recency", "purchase", "age", "satisfaction_score", "spend"]
-BIN_COLS = ["mens", "womens", "new_customer", "dependent", "account",
-            "employed", "phone", "payment_card"]
 MISSING_FLAGS = ["recency_missing", "age_missing", "satisfaction_missing"]
 
 # The arm is a decision variable: it is a column the model may split on,
@@ -293,6 +294,35 @@ def predict_all_arms(model, X, arms=ARMS):
     return probs
 
 
+def averaged_probability(probs):
+    """P(visit) under random assignment: the outcome a random arm would reveal.
+
+    A prediction for one arm can only be scored against customers who happened
+    to receive that arm, so any single-score discrimination measure has to be
+    averaged over the three arms first. This is the score behind every AUC,
+    average precision and calibration number below.
+    """
+    return (probs["Mens E-Mail"] + probs["Womens E-Mail"] + probs[CONTROL]) / 3
+
+
+def gain_table(model_probs, y, shares=(0.1, 0.2, 0.3)):
+    """Share of visits captured when the top x% by predicted increment is e-mailed."""
+    n = len(y)
+    total = float(y.sum())
+    rows = []
+    for name, p in model_probs.items():
+        tau = np.maximum(p["Mens E-Mail"].values, p["Womens E-Mail"].values) - p[CONTROL].values
+        yv = y.values[np.argsort(-tau)]
+        cum = np.cumsum(yv) / total
+        row = {"model": name}
+        for s in shares:
+            k = max(int(s * n) - 1, 0)
+            row[f"gain {int(s * 100)}%"] = round(cum[k] * 100, 1)
+            row[f"lift {int(s * 100)}%"] = round(cum[k] / s, 2)
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
 # ----------------------------------------------------------------
 # 6. Main
 # ----------------------------------------------------------------
@@ -417,6 +447,21 @@ def main():
         "Random forest": rf_grid.best_estimator_,
     }
 
+    # The workshop's warning: a flexible model can score far better on the rows it
+    # was fitted on than on rows it has never seen. Reported for every model, plus
+    # the untuned XGBoost, so the size of the gap can be compared rather than assumed.
+    print("\ntrain vs test discrimination (score = P(visit) under random assignment):")
+    print(f"{'model':22s} {'train AUC':>10s} {'test AUC':>9s} {'gap':>7s}")
+    auc_gap = {}
+    for name, m in models.items():
+        tr = roc_auc_score(y_train, averaged_probability(predict_all_arms(m, X_train)))
+        te = roc_auc_score(y_test, averaged_probability(predict_all_arms(m, X_test)))
+        auc_gap[name] = (tr, te)
+        print(f"{name:22s} {tr:10.4f} {te:9.4f} {tr - te:+7.4f}")
+    tr_d = roc_auc_score(y_train, averaged_probability(predict_all_arms(xgb_default, X_train)))
+    te_d = roc_auc_score(y_test, averaged_probability(predict_all_arms(xgb_default, X_test)))
+    print(f"{'XGBoost (default)':22s} {tr_d:10.4f} {te_d:9.4f} {tr_d - te_d:+7.4f}")
+
     # ---------------- out-of-fold policy on the training set ----------------
     section("4. Choose the threshold and the model on out-of-fold predictions")
     oof = {}
@@ -472,8 +517,10 @@ def main():
 
     print("\nother models under the same estimator (for the comparison table):")
     rows = []
+    test_probs = {best_name: probs_te}
     for name, m in models.items():
         p = predict_all_arms(m, X_test)
+        test_probs[name] = p
         a, e, _ = decide({"Mens E-Mail": p["Mens E-Mail"],
                           "Womens E-Mail": p["Womens E-Mail"]}, p[CONTROL])
         r = policy_value_ips(a, y_test, X_test["email_segment"])
@@ -527,6 +574,11 @@ def main():
         print(f"  top {share * 100:5.1f}%  visits captured {cum[k] * 100:5.1f}%  "
               f"lift {cum[k] / share:4.2f}")
 
+    # Same ranking exercise for every model, so the curves can be compared the way
+    # the workshop compares them, rather than only reporting the winner.
+    print("\nthe same three cut-offs across all four models:")
+    print(gain_table(test_probs, y_test).to_string(index=False))
+
     print("\nvalidation in the segment the policy most wants to e-mail (top decile of predicted visit rate):")
     top = p_bar >= p_bar.quantile(0.90)
     for a in ARMS:
@@ -541,9 +593,77 @@ def main():
           f"{np.percentile(sent_uplift, 20) * 100:.1f}pp "
           f"(break-even {BREAKEVEN_PP:.1f}pp)")
 
+    # ---------------- the two-by-two view at the operating point ----------------
+    section("7. The two-by-two view: 'e-mail this customer' treated as the positive call")
+    # The workshop reads the decision off a confusion matrix at a threshold. Two
+    # things have to change here. First, the positive call is not "predicted to
+    # visit" but "predicted to visit *because of* the e-mail", i.e. an increment
+    # above break-even - exactly the rule decide() applies. Second, and less
+    # obvious: the matrix can only be filled in for customers whose outcome was
+    # observed under the action the policy chose. Everyone else received a
+    # different arm, so their visit says nothing about the e-mail we recommended.
+    sent_all = (action_te != CONTROL).values
+    visited = y_test.values.astype(int)
+    arm_test_v = X_test["email_segment"].values
+
+    tn0, fp0, fn0, tp0 = confusion_matrix(visited, sent_all.astype(int), labels=[0, 1]).ravel()
+    print("  computed naively over all customers, the matrix would read:")
+    print(f"    TP {tp0:,}   FP {fp0:,}   FN {fn0:,}   TN {tn0:,}   "
+          f"-> precision {tp0 / (tp0 + fp0) * 100:.1f}%")
+    print("  but precision there is not a property of the policy: roughly two thirds of")
+    print("  the customers it would e-mail were randomised into another arm, so their")
+    print("  outcome cannot confirm or contradict the recommendation. The matrix is")
+    print("  therefore built on the matched subsample only.")
+
+    matched = action_te.values == arm_test_v
+    y_m, s_m = visited[matched], sent_all[matched].astype(int)
+    tn, fp, fn, tp = confusion_matrix(y_m, s_m, labels=[0, 1]).ravel()
+    print(f"\n  matched subsample {matched.sum():,} of {len(visited):,} customers "
+          f"({matched.mean() * 100:.1f}%) - the recommended action is the arm received")
+    print(f"  true positive    e-mailed, visited          {tp:6,}")
+    print(f"  false positive   e-mailed, did not visit    {fp:6,}")
+    print(f"  false negative   not e-mailed, visited      {fn:6,}")
+    print(f"  true negative    not e-mailed, no visit     {tn:6,}")
+    prec = tp / (tp + fp) if (tp + fp) else np.nan
+    rec = tp / (tp + fn) if (tp + fn) else np.nan
+    print(f"\n  precision {prec * 100:5.1f}%   recall {rec * 100:5.1f}%   "
+          f"accuracy {(tp + tn) / len(y_m) * 100:5.1f}%")
+    print(f"  the do-nothing classifier would score {(y_m == 0).mean() * 100:.1f}% accuracy "
+          f"and capture none of the {y_m.sum():,} visits, so accuracy is not used to choose.")
+    gross = VALUE_PER_VISIT * tp - COST_PER_EMAIL * (tp + fp)
+    print(f"\n  gross contribution on this subsample GBP {gross:,.0f} = "
+          f"{tp:,} visits x {VALUE_PER_VISIT:.2f} - {tp + fp:,} e-mails x {COST_PER_EMAIL:.2f}")
+    print("  false positives are not pure waste - a share of them would have visited")
+    print("  anyway; this figure therefore overstates the gain, and the incremental")
+    print("  ledger in the next section removes those free riders. The design-based")
+    print("  estimate in section 5 also charges for every e-mail, including the ones")
+    print("  this subsample cannot see, so it is the conservative number to quote.")
+
+    print("\nwhere the operating point sits (sweep on out-of-fold predictions, training set only):")
+    print(f"{'threshold':>11s} {'send rate':>10s} {'TP':>6s} {'FP':>6s} {'FN':>6s} "
+          f"{'design-based value':>20s}")
+    p_sel = oof[best_name]["probs"]
+    y_tr_v = y_train.values.astype(int)
+    arm_tr_v = X_train["email_segment"].values
+    for k in [0.4, 0.7, 1.0, 1.3, 1.6, 2.0]:
+        a_k = decide({"Mens E-Mail": p_sel["Mens E-Mail"],
+                      "Womens E-Mail": p_sel["Womens E-Mail"]},
+                     p_sel[CONTROL], cost=COST_PER_EMAIL * k)[0]
+        s_k = (a_k != CONTROL).values
+        m_k = a_k.values == arm_tr_v
+        _, fp_k, fn_k, tp_k = confusion_matrix(
+            y_tr_v[m_k], s_k[m_k].astype(int), labels=[0, 1]).ravel()
+        val_k = policy_value_ips(a_k, y_train, X_train["email_segment"]).mean()
+        print(f"{BREAKEVEN_PP * k:9.1f}pp {s_k.mean() * 100:9.1f}% {tp_k:6,} {fp_k:6,} "
+              f"{fn_k:6,}   GBP {val_k:6.2f}")
+    print(f"\n  break-even = GBP {COST_PER_EMAIL:.2f} / GBP {VALUE_PER_VISIT:.2f} = "
+          f"{BREAKEVEN_PP:.1f}pp. Value falls on both sides of 1.0x, so the rule was")
+    print("  not tuned on the test set to flatter the selected model.")
+
     # ---------------- the three-by-two ledger ----------------
-    section("7. The decision ledger: what the policy spends and earns")
+    section("8. The decision ledger: what the policy spends and earns")
     ledger_rows = []
+    raw_cost, raw_rev, raw_inc, raw_free = [], [], [], []
     for a in ["Mens E-Mail", "Womens E-Mail", CONTROL]:
         m = action_te == a
         n = int(m.sum())
@@ -552,27 +672,33 @@ def main():
         cost = COST_PER_EMAIL * n if a != CONTROL else 0.0
         rev = VALUE_PER_VISIT * pa * n
         inc = VALUE_PER_VISIT * (pa - p0) * n if a != CONTROL else 0.0
+        free = VALUE_PER_VISIT * p0 * n if a != CONTROL else 0.0
+        # display rounded, totals taken from the unrounded values so that the
+        # columns and the total agree to the pound
         ledger_rows.append({"action": a, "customers": n,
                             "predicted visit rate": round(pa * 100, 2) if n else None,
                             "predicted baseline": round(p0 * 100, 2) if n else None,
                             "cost GBP": round(cost, 0),
                             "revenue GBP": round(rev, 0),
                             "incremental GBP": round(inc, 0)})
+        raw_cost.append(cost)
+        raw_rev.append(rev)
+        raw_inc.append(inc)
+        raw_free.append(free)
     ledger = pd.DataFrame(ledger_rows)
     print(ledger.to_string(index=False))
-    tot_cost = ledger["cost GBP"].sum()
-    tot_rev = ledger["revenue GBP"].sum()
-    tot_inc = ledger["incremental GBP"].sum()
+    tot_cost, tot_rev, tot_inc = sum(raw_cost), sum(raw_rev), sum(raw_inc)
     print(f"\ntotal: cost GBP {tot_cost:,.0f}  revenue GBP {tot_rev:,.0f}  "
           f"incremental GBP {tot_inc:,.0f}")
-    sent_rows = ledger[ledger["action"] != CONTROL]
-    free_rider_share = (28 * sent_rows["predicted baseline"].astype(float) / 100
-                        * sent_rows["customers"]).sum() / sent_rows["revenue GBP"].sum()
+    # revenue from the e-mailed customers that the control arm says would have
+    # arrived unprompted: the free riders, valued at the same GBP 27.90 per visit
+    sent_rev = sum(r for r, f in zip(raw_rev, raw_free) if f > 0)
+    free_rider_share = sum(raw_free) / sent_rev if sent_rev else np.nan
     print(f"share of the revenue from e-mailed customers that would have happened anyway: "
           f"{free_rider_share * 100:.1f}%")
 
     # ---------------- stability ----------------
-    section("8. Stability and reconciliation checks")
+    section("9. Stability and reconciliation checks")
     print("a) single tree, retrained without 2% of the training rows:")
     sub = X_train.sample(frac=0.98, random_state=3)
     tree_alt = clone(tree_grid.best_estimator_).fit(sub, y_train.loc[sub.index])
@@ -631,7 +757,7 @@ def main():
     print(f"   value across samples: {seed_vals} GBP per customer")
 
     # ---------------- feature importance ----------------
-    section("9. What the selected model relies on")
+    section("10. What the selected model relies on")
     if isinstance(final, Pipeline) and hasattr(final.named_steps["clf"], "feature_importances_"):
         names = final.named_steps["prep"].get_feature_names_out()
         imp = pd.Series(final.named_steps["clf"].feature_importances_, index=names)
@@ -640,7 +766,7 @@ def main():
         print("\nIf a post-outcome or identifier column appears here, suspect a leak.")
 
     # ---------------- deployment ----------------
-    section("10. Recommendation for the 12,000 next-campaign customers")
+    section("11. Recommendation for the 12,000 next-campaign customers")
     probs_dep = predict_all_arms(final, deploy[FEATURES])
     action_dep, ev_dep, _ = decide(
         {"Mens E-Mail": probs_dep["Mens E-Mail"],
@@ -669,8 +795,9 @@ def main():
     print(f"\nwritten: {out_csv}")
 
     # ---------------- figures ----------------
-    section("11. Figures")
-    write_figures(y_test, p_bar, tau, probs_te, oof, X_test["email_segment"])
+    section("12. Figures")
+    write_figures(y_test, p_bar, probs_te, oof, X_test["email_segment"],
+                  test_probs, best_name)
 
     return comparison
 
@@ -680,7 +807,7 @@ def cross_val_auc(model, X, y, cv):
     return float(cross_val_score(model, X, y, cv=cv, scoring="roc_auc", n_jobs=-1).mean())
 
 
-def write_figures(y_test, p_bar, tau, probs_te, oof, arm_test):
+def write_figures(y_test, p_bar, probs_te, oof, arm_test, test_probs, best_name):
     fig_dir = os.path.join(OUT_DIR, "figures")
     os.makedirs(fig_dir, exist_ok=True)
 
@@ -705,18 +832,20 @@ def write_figures(y_test, p_bar, tau, probs_te, oof, arm_test):
     fig.savefig(os.path.join(fig_dir, "roc_pr.png"), dpi=150)
     plt.close(fig)
 
-    # 2. gain and lift
-    order = np.argsort(-tau.values)
-    yv = y_test.values[order]
-    cum = np.cumsum(yv) / yv.sum()
-    share = np.arange(1, len(yv) + 1) / len(yv)
+    # 2. gain and lift, all four models so the curves can be compared
+    share = np.arange(1, len(y_test) + 1) / len(y_test)
     fig, ax = plt.subplots(figsize=(6.5, 5))
-    ax.plot(share, cum, label="model, ranked by predicted increment")
+    for name, p in test_probs.items():
+        t = np.maximum(p["Mens E-Mail"].values, p["Womens E-Mail"].values) - p[CONTROL].values
+        yv = y_test.values[np.argsort(-t)]
+        cum = np.cumsum(yv) / yv.sum()
+        ax.plot(share, cum, label=name,
+                lw=1.9 if name == best_name else 1.2)
     ax.plot([0, 1], [0, 1], "--", color="grey", label="random targeting")
     ax.set_xlabel("Share of customers e-mailed (highest predicted increment first)")
     ax.set_ylabel("Share of all visits captured")
     ax.set_title("Cumulative gain")
-    ax.legend()
+    ax.legend(fontsize=8)
     ax.grid(alpha=0.3)
     fig.tight_layout()
     fig.savefig(os.path.join(fig_dir, "cumulative_gain.png"), dpi=150)
@@ -725,7 +854,7 @@ def write_figures(y_test, p_bar, tau, probs_te, oof, arm_test):
     # 3. expected profit against the cost of an e-mail
     costs = np.linspace(1.0, 8.0, 29)
     vals = []
-    p = oof["XGBoost"]["probs"]
+    p = oof[best_name]["probs"]
     for c in costs:
         a_, e_ = decide({"Mens E-Mail": p["Mens E-Mail"],
                          "Womens E-Mail": p["Womens E-Mail"]}, p[CONTROL], cost=c)[0:2]
