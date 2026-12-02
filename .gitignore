@@ -1,2 +1,4 @@
 .venv/**
 .DS_Store
+anaconda_projects/
+__pycache__/
