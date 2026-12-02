@@ -1,6 +1,6 @@
 from collections.abc import Callable
 import numpy.typing as npt
-from sklearn.model_selection import train_test_split
+
 from itertools import product
 import hashlib
 import json
@@ -46,24 +46,18 @@ def get_expanded(eval_options: dict[str,tuple[TrainingFunction, dict | list]]):
     return expanded
 
 
-def train_models(X: npt.NDArray, y: npt.NDArray):
-    # Splitting between training and (test + eval)
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.3, random_state=42, stratify=y
-    )
-    X_test, X_eval, y_test, y_eval = train_test_split(
-        X_test, y_test, test_size=0.5, random_state=42, stratify=y_test
-    )
+def train_models(X_train: npt.NDArray, X_test: npt.NDArray, y_train: npt.NDArray, data_identity: dict):
     for name, train, params in get_expanded(cfg.EVAL_MODELS):
         identity = {
             "model": name,
             "params": params,
+            **data_identity
         }
         hash, exists = get_run_hash(identity)
         if exists:
             print(f"Skipping {name}, Params: {params}")
             continue
-        print(f"Training {name}, Params: {params}")
+        print(f"Training {name}, Params: {params}, Data: {data_identity}")
         result = {
             **identity,
             "predictions": train(X_train, y_train, X_test, params).tolist(),

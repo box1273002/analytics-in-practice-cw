@@ -1,9 +1,11 @@
 import numpy as np
 import os
+from pathlib import Path
 
 from models.tree_models import train_random_forest, train_decision_tree, train_xgboost
 from models.prob_models import train_naive_bayes
 from models.linear_models import train_svm
+
 
 # Folder that holds campaign_data.csv and next_campaign.csv.
 # Override without touching the code:  export AIP_DATA_DIR="/your/folder"
@@ -113,3 +115,4 @@ EVAL_MODELS = {
 }
 
 RESULTS_DIR = Path(__file__).parent.parent / "results"
+SAMPLING_OPTS = ["oversampling", "undersampling", None]

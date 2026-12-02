@@ -16,6 +16,7 @@ from inspect_data import inspect_data
 from config import *
 from feature_extraction import extract_features, extract_labels
 from training import train_models
+from sampling import split_and_balance_data
 
 
 # ----------------------------------------------------------------
@@ -68,11 +69,12 @@ def main():
         print(f"  {step:18} {col:20} {why}")
 
     train_feat = extract_features(train_clean)
-    deploy_feat = extract_features(deploy_clean)
-
     train_labels = extract_labels(train_clean)
-    train_models(train_feat, train_labels)
-    eval
+    for method in SAMPLING_OPTS:
+        train_data, test_data, eval_data = split_and_balance_data(train_feat, train_labels)
+        X_train, y_train = train_data
+        X_test, y_test = test_data
+        train_models(X_train, X_test, y_train,{"sampling_method": method})
     return train_clean, deploy_clean
 
 
