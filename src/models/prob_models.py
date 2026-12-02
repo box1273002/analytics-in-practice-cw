@@ -1,7 +1,7 @@
 import numpy.typing as npt
 from sklearn.naive_bayes import GaussianNB
 import numpy as np
-from models.common import ModelWrapper
+from models.common import ModelWrapper, sklearn_predict_proba
 
 
 def train_naive_bayes(
@@ -11,7 +11,8 @@ def train_naive_bayes(
 ) -> ModelWrapper:
     model = GaussianNB(**params)
     model.fit(train_x, train_y)
+
     return ModelWrapper(
         model,
-        lambda model, x: np.asarray(model.predict_proba(x))[:, 1]
+        sklearn_predict_proba
     )

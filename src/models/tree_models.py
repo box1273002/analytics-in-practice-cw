@@ -4,7 +4,7 @@ from xgboost import XGBClassifier
 import numpy as np
 import numpy.typing as npt
 from typing import Dict
-from models.common import ModelWrapper
+from models.common import ModelWrapper, sklearn_predict_proba
 
 
 def train_decision_tree(
@@ -17,7 +17,7 @@ def train_decision_tree(
     model = model.fit(train_x, train_y)
     return ModelWrapper(
         model,
-        lambda m, x: np.asarray(m.predict_proba(x))[:, 1]
+        sklearn_predict_proba
     )
 
 
@@ -30,7 +30,7 @@ def train_random_forest(
     model = model.fit(train_x, train_y)
     return ModelWrapper(
         model,
-        lambda m, x: np.asarray(m.predict_proba(x))[:, 1]
+        sklearn_predict_proba
     )
 
 
@@ -43,5 +43,5 @@ def train_xgboost(
     model.fit(train_x, train_y)
     return ModelWrapper(
         model,
-        lambda m, x: np.asarray(m.predict_proba(x))[:, 1]
+        sklearn_predict_proba
     )

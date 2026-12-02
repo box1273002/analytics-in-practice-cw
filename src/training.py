@@ -3,27 +3,39 @@ import numpy.typing as npt
 from itertools import product
 import hashlib
 import json
-from models.common import TrainingFunction
+from models.common import ModelWrapper, TrainingFunction
 import os
+import joblib
 import config as cfg
 
 
 def get_dump_path(model, hash_id: str):
-    return cfg.RESULTS_DIR / model / f"{hash_id}.json"
+    dir = cfg.RESULTS_DIR / model / hash_id
+    return dir / "model.pkl", dir / "info.json"
 
 
 def get_run_hash(identity: dict) -> tuple[str, bool]:
     hash_id = hashlib.sha256(
         json.dumps(identity, sort_keys=True, default=str).encode()
     ).hexdigest()[:12]
-    exists = os.path.isfile(get_dump_path(identity["model"], hash_id))
+    model_path, info_path = get_dump_path(identity["model"], hash_id)
+    exists = os.path.isfile(model_path) and os.path.isfile(info_path)
     return hash_id, exists
 
 
-def dump_result(hash_id: str, result: dict):
-    dump_path = get_dump_path(result["model"], hash_id)
-    dump_path.parent.mkdir(parents=True, exist_ok=True)
-    dump_path.write_text(json.dumps(result, sort_keys=True, indent=4))
+def dump_result(hash_id: str, model: ModelWrapper, identity: dict):
+    model_path, info_path = get_dump_path(identity["model"], hash_id)
+
+    model_path.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(model, model_path)
+
+    info_path.write_text(
+        json.dumps(
+            identity,
+            sort_keys=True,
+            indent=4
+        )
+    )
 
 
 def get_expanded(
@@ -60,12 +72,4 @@ def train_models(
             print(f"Skipping {name}, Params: {params}")
             continue
         print(f"Training {name}, Params: {params}, Data: {data_identity}")
-        result = {
-            **identity,
-            "predictions": (
-                train(X_train, y_train, params)
-                .predict_data(X_test)
-                .tolist()
-            ),
-        }
-        dump_result(hash, result)
+        dump_result(hash, train(X_train, y_train, params), identity)
