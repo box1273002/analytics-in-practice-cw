@@ -12,6 +12,7 @@ import os
 
 import pandas as pd
 from data_cleaning import clean
+from evaluation import evaluate_models
 from inspect_data import inspect_data
 import config as cfg
 from feature_extraction import extract_features, extract_labels
@@ -78,6 +79,7 @@ def main():
         X_train, y_train = train_data
         X_test, y_test = test_data
         train_models(X_train, X_test, y_train, {"sampling_method": method})
+        evaluate_models(X_test, y_test)
     return train_clean, deploy_clean
 
 

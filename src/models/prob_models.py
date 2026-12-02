@@ -1,6 +1,5 @@
 import numpy.typing as npt
 from sklearn.naive_bayes import GaussianNB
-import numpy as np
 from models.common import ModelWrapper, sklearn_predict_proba
 
 
