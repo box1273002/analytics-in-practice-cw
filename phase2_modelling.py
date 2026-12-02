@@ -452,11 +452,9 @@ def main():
     # the untuned XGBoost, so the size of the gap can be compared rather than assumed.
     print("\ntrain vs test discrimination (score = P(visit) under random assignment):")
     print(f"{'model':22s} {'train AUC':>10s} {'test AUC':>9s} {'gap':>7s}")
-    auc_gap = {}
     for name, m in models.items():
         tr = roc_auc_score(y_train, averaged_probability(predict_all_arms(m, X_train)))
         te = roc_auc_score(y_test, averaged_probability(predict_all_arms(m, X_test)))
-        auc_gap[name] = (tr, te)
         print(f"{name:22s} {tr:10.4f} {te:9.4f} {tr - te:+7.4f}")
     tr_d = roc_auc_score(y_train, averaged_probability(predict_all_arms(xgb_default, X_train)))
     te_d = roc_auc_score(y_test, averaged_probability(predict_all_arms(xgb_default, X_test)))
@@ -501,7 +499,7 @@ def main():
     section("5. Final fit, then the test set is used once")
     final = models[best_name]
     probs_te = predict_all_arms(final, X_test)
-    action_te, ev_te, ev_all_te = decide(
+    action_te, ev_te, _ = decide(
         {"Mens E-Mail": probs_te["Mens E-Mail"],
          "Womens E-Mail": probs_te["Womens E-Mail"]}, probs_te[CONTROL])
 
