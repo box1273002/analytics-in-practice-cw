@@ -15,7 +15,7 @@ from data_cleaning import clean
 from inspect_data import inspect_data
 from config import *
 from feature_extraction import extract_features, extract_labels
-from training import evaluate_models
+from training import train_models
 
 
 # ----------------------------------------------------------------
@@ -71,7 +71,8 @@ def main():
     deploy_feat = extract_features(deploy_clean)
 
     train_labels = extract_labels(train_clean)
-    evaluate_models(train_feat, train_labels)
+    train_models(train_feat, train_labels)
+    eval
     return train_clean, deploy_clean
 
 

@@ -1,6 +1,10 @@
 import numpy as np
 import os
 
+from models.tree_models import train_random_forest, train_decision_tree, train_xgboost
+from models.prob_models import train_naive_bayes
+from models.linear_models import train_svm
+
 # Folder that holds campaign_data.csv and next_campaign.csv.
 # Override without touching the code:  export AIP_DATA_DIR="/your/folder"
 DATA_DIR = os.environ.get("AIP_DATA_DIR", "path/to/dataset")
@@ -71,3 +75,41 @@ EXCLUDEABLE_FEATURES = {
 }
 
 
+EVAL_MODELS = {
+    "random_forest": (
+        train_random_forest,
+        {
+            "n_estimators": list(range(100, 251, 25)),
+            "min_samples_split": [2, 5, 10, 15, 20],
+        },
+    ),
+    "decision_tree": (
+        train_decision_tree,
+        {
+            "min_samples_split": [2, 5, 10, 15, 20],
+        },
+    ),
+    "xg_boost": (
+        train_xgboost,
+        {
+            "n_estimators": list(range(100, 251, 25)),
+            "learning_rate": [0.001, 0.01, 0.05, 0.1],
+        },
+    ),
+    "naive_bayes": (train_naive_bayes,{}),
+    "svm": (
+        train_svm,
+        [{
+            "kernel": [ "rbf", "linear", "sigmoid"],
+            "class_weight": ["balanced"]
+        },
+        {
+            "kernel": ["poly"],
+            "degree": [2,3,4,5],
+            "class_weight": ["balanced"]
+        }]
+    )
+    
+}
+
+RESULTS_DIR = Path(__file__).parent.parent / "results"
