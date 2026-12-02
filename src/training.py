@@ -2,6 +2,7 @@ from collections.abc import Callable
 import numpy.typing as npt
 from sklearn.model_selection import train_test_split
 from models.tree_models import train_random_forest, train_decision_tree, train_xgboost
+from models.prob_models import train_naive_bayes
 from itertools import product
 import hashlib
 import json
@@ -10,31 +11,31 @@ import os
 
 TrainingFunction = Callable[[npt.NDArray, npt.NDArray, npt.NDArray], npt.NDArray]
 
-EVAL_MODELS = [
-    (
-        "random_forest",
+EVAL_MODELS = {
+    "random_forest": (
         train_random_forest,
         {
             "n_estimators": list(range(100, 251, 25)),
             "min_samples_split": [2, 5, 10, 15, 20],
         },
     ),
-    (
-        "decision_tree",
+    "decision_tree": (
         train_decision_tree,
         {
             "min_samples_split": [2, 5, 10, 15, 20],
         },
     ),
-    (
-        "xg_boost",
+    "xg_boost": (
         train_xgboost,
         {
             "n_estimators": list(range(100, 251, 25)),
             "learning_rate": [0.001, 0.01, 0.05, 0.1],
         },
     ),
-]
+    "naive_bayes": (train_naive_bayes,{})
+    
+}
+
 RESULTS_DIR = Path(__file__).parent.parent / "results"
 
 
@@ -56,9 +57,11 @@ def dump_result(hash_id: str, result: dict):
     dump_path.write_text(json.dumps(result, sort_keys=True, indent=4))
 
 
-def get_expanded(eval_options: list[tuple[str, TrainingFunction, dict]]):
+def get_expanded(eval_options: dict[str,tuple[TrainingFunction, dict]]):
     expanded = []
-    for name, train, opts in eval_options:
+    eval_options.items
+    for name, config in eval_options.items():
+        train, opts = config
         keys = opts.keys()
         param_combinations = [
             (name, train, dict(zip(keys, values))) for values in product(*opts.values())
