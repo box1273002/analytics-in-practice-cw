@@ -3,6 +3,7 @@ import numpy.typing as npt
 from sklearn.model_selection import train_test_split
 from models.tree_models import train_random_forest, train_decision_tree, train_xgboost
 from models.prob_models import train_naive_bayes
+from models.linear_models import train_svm
 from itertools import product
 import hashlib
 import json
@@ -32,7 +33,19 @@ EVAL_MODELS = {
             "learning_rate": [0.001, 0.01, 0.05, 0.1],
         },
     ),
-    "naive_bayes": (train_naive_bayes,{})
+    "naive_bayes": (train_naive_bayes,{}),
+    "svm": (
+        train_svm,
+        [{
+            "kernel": [ "rbf", "linear", "sigmoid"],
+            "class_weight": ["balanced"]
+        },
+        {
+            "kernel": ["poly"],
+            "degree": [2,3,4,5],
+            "class_weight": ["balanced"]
+        }]
+    )
     
 }
 
@@ -57,16 +70,18 @@ def dump_result(hash_id: str, result: dict):
     dump_path.write_text(json.dumps(result, sort_keys=True, indent=4))
 
 
-def get_expanded(eval_options: dict[str,tuple[TrainingFunction, dict]]):
+def get_expanded(eval_options: dict[str,tuple[TrainingFunction, dict | list]]):
     expanded = []
-    eval_options.items
     for name, config in eval_options.items():
-        train, opts = config
-        keys = opts.keys()
-        param_combinations = [
-            (name, train, dict(zip(keys, values))) for values in product(*opts.values())
-        ]
-        expanded = expanded + param_combinations
+        train, opts_list = config
+        if not isinstance(opts_list,list):
+            opts_list = [opts_list]
+        for opts in opts_list:
+            keys = opts.keys()
+            for values in product(*opts.values()):
+                expanded.append(
+                     (name, train, dict(zip(keys, values)))
+                )
     return expanded
 
 
