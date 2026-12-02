@@ -2,9 +2,14 @@ import numpy as np
 import os
 from pathlib import Path
 
-from models.tree_models import train_random_forest, train_decision_tree, train_xgboost
+from models.tree_models import (
+    train_random_forest,
+    train_decision_tree,
+    train_xgboost,
+)
 from models.prob_models import train_naive_bayes
 from models.linear_models import train_svm
+from models.common import TrainingFunction
 
 
 # Folder that holds campaign_data.csv and next_campaign.csv.
@@ -43,7 +48,7 @@ CAT_INFO = [
     },
     {
         "name": "channel",
-        "comb": "Multichannel" 
+        "comb": "Multichannel"
     },
     {
         "name": "delivery",
@@ -72,12 +77,16 @@ EXCLUDEABLE_FEATURES = {
     "zero_variance": ["account"],
     "target": ["spend", "visit"],
     "median_imputed": ["age", "recency", "satisfaction_score"],
-    "missing_flags": ["age_missing", "recency_missing", "satisfaction_missing"],
+    "missing_flags": [
+        "age_missing",
+        "recency_missing",
+        "satisfaction_missing"
+    ],
     "coarse": ["purchase_segment_ord"]
 }
 
 
-EVAL_MODELS = {
+EVAL_MODELS: dict[str, tuple[TrainingFunction, dict | list]] = {
     "random_forest": (
         train_random_forest,
         {
@@ -98,20 +107,20 @@ EVAL_MODELS = {
             "learning_rate": [0.001, 0.01, 0.05, 0.1],
         },
     ),
-    "naive_bayes": (train_naive_bayes,{}),
+    "naive_bayes": (train_naive_bayes, {}),
     "svm": (
         train_svm,
         [{
-            "kernel": [ "rbf", "linear", "sigmoid"],
+            "kernel": ["rbf", "linear", "sigmoid"],
             "class_weight": ["balanced"]
         },
-        {
+            {
             "kernel": ["poly"],
-            "degree": [2,3,4,5],
+            "degree": [2, 3, 4, 5],
             "class_weight": ["balanced"]
         }]
     )
-    
+
 }
 
 RESULTS_DIR = Path(__file__).parent.parent / "results"

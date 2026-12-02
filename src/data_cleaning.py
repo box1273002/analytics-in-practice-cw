@@ -116,7 +116,8 @@ def parse_segment(df):
     separator and a space).
     """
     ord_seg = (
-        df["purchase_segment"].str.extract(r"^\s*(\d)\)", expand=False).astype("float")
+        df["purchase_segment"].str.extract(
+            r"^\s*(\d)\)", expand=False).astype("float")
     )
 
     rebuilt = (
@@ -179,8 +180,6 @@ def handle_ordinal_categories(
             )
         )
     return (df, logs)
-
-
 
 
 def clean(df):

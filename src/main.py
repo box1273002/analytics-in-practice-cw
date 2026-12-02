@@ -1,19 +1,19 @@
 # IB9BW0 Analytics in Practice | Phase 1: Data Understanding and Cleaning
 #
 # Input:  campaign_data.csv (52,000 x 21), next_campaign.csv (12,000 x 20)
-# Output: audit printed to stdout only; no files are written; returns two cleaned DataFrames.
+# Output: audit printed to stdout only; no files are written; returns two
+#         cleaned DataFrames.
 #
 # Path: set the AIP_DATA_DIR environment variable to the folder holding the two
-#       CSV files, or replace the placeholder below. Nothing else needs editing.
+#       CSV files, or replace the placeholder below. Nothing else needs
+#       editing.
 
 import os
 
-import numpy as np
 import pandas as pd
-from sklearn.metrics import roc_auc_score
 from data_cleaning import clean
 from inspect_data import inspect_data
-from config import *
+import config as cfg
 from feature_extraction import extract_features, extract_labels
 from training import train_models
 from sampling import split_and_balance_data
@@ -23,15 +23,18 @@ from sampling import split_and_balance_data
 # Data Loading
 # ----------------------------------------------------------------
 def check_data_dir():
-    """Fail early with an actionable message instead of a bare FileNotFoundError."""
+    """
+    Fail early with an actionable message instead of a bare FileNotFoundError.
+    """
     missing = [
         f
-        for f in (TRAIN_FILE, DEPLOY_FILE)
-        if not os.path.isfile(os.path.join(DATA_DIR, f))
+        for f in (cfg.TRAIN_FILE, cfg.DEPLOY_FILE)
+        if not os.path.isfile(os.path.join(cfg.DATA_DIR, f))
     ]
     if missing:
         raise FileNotFoundError(
-            f"Could not find {', '.join(missing)} in DATA_DIR = {DATA_DIR!r}.\n"
+            f"Could not find {', '.join(missing)} in DATA_DIR = {
+                cfg.DATA_DIR!r}.\n"
             f"Set the environment variable AIP_DATA_DIR to the folder that holds "
             f"campaign_data.csv and next_campaign.csv, e.g.\n"
             f'    export AIP_DATA_DIR="path/to/dataset"'
@@ -39,7 +42,8 @@ def check_data_dir():
 
 
 def load(name):
-    """Read a CSV with an explicit definition of missing.
+    """
+    Read a CSV with an explicit definition of missing.
 
     keep_default_na=False stops pandas from turning 'None'/'NA' into NaN;
     na_values=[""] declares that only blank cells count as missing.
@@ -47,10 +51,8 @@ def load(name):
     explicit rather than assumed.
     """
     return pd.read_csv(
-        os.path.join(DATA_DIR, name), keep_default_na=False, na_values=[""]
+        os.path.join(cfg.DATA_DIR, name), keep_default_na=False, na_values=[""]
     )
-
-
 
 
 # ----------------------------------------------------------------
@@ -58,9 +60,9 @@ def load(name):
 # ----------------------------------------------------------------
 def main():
     check_data_dir()
-    raw_train = load(TRAIN_FILE)
-    raw_deploy = load(DEPLOY_FILE)
-    inspect_data(raw_train,raw_deploy)
+    raw_train = load(cfg.TRAIN_FILE)
+    raw_deploy = load(cfg.DEPLOY_FILE)
+    inspect_data(raw_train, raw_deploy)
 
     train_clean, log = clean(raw_train)
     deploy_clean, _ = clean(raw_deploy)
@@ -70,11 +72,12 @@ def main():
 
     train_feat = extract_features(train_clean)
     train_labels = extract_labels(train_clean)
-    for method in SAMPLING_OPTS:
-        train_data, test_data, eval_data = split_and_balance_data(train_feat, train_labels)
+    for method in cfg.SAMPLING_OPTS:
+        train_data, test_data, eval_data = split_and_balance_data(
+            train_feat, train_labels)
         X_train, y_train = train_data
         X_test, y_test = test_data
-        train_models(X_train, X_test, y_train,{"sampling_method": method})
+        train_models(X_train, X_test, y_train, {"sampling_method": method})
     return train_clean, deploy_clean
 
 

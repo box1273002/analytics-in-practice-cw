@@ -1,16 +1,11 @@
-from collections.abc import Callable
 import numpy.typing as npt
 
 from itertools import product
 import hashlib
 import json
-from pathlib import Path
+from models.common import TrainingFunction
 import os
 import config as cfg
-
-TrainingFunction = Callable[[npt.NDArray, npt.NDArray, npt.NDArray], npt.NDArray]
-
-
 
 
 def get_dump_path(model, hash_id: str):
@@ -31,22 +26,29 @@ def dump_result(hash_id: str, result: dict):
     dump_path.write_text(json.dumps(result, sort_keys=True, indent=4))
 
 
-def get_expanded(eval_options: dict[str,tuple[TrainingFunction, dict | list]]):
-    expanded = []
+def get_expanded(
+        eval_options: dict[str, tuple[TrainingFunction, dict | list]]
+) -> list[tuple[str, TrainingFunction, dict]]:
+    expanded: list[tuple[str, TrainingFunction, dict]] = []
     for name, config in eval_options.items():
         train, opts_list = config
-        if not isinstance(opts_list,list):
+        if not isinstance(opts_list, list):
             opts_list = [opts_list]
         for opts in opts_list:
             keys = opts.keys()
             for values in product(*opts.values()):
                 expanded.append(
-                     (name, train, dict(zip(keys, values)))
+                    (name, train, dict(zip(keys, values)))
                 )
     return expanded
 
 
-def train_models(X_train: npt.NDArray, X_test: npt.NDArray, y_train: npt.NDArray, data_identity: dict):
+def train_models(
+    X_train: npt.NDArray,
+    X_test: npt.NDArray,
+    y_train: npt.NDArray,
+    data_identity: dict
+) -> None:
     for name, train, params in get_expanded(cfg.EVAL_MODELS):
         identity = {
             "model": name,
@@ -60,6 +62,10 @@ def train_models(X_train: npt.NDArray, X_test: npt.NDArray, y_train: npt.NDArray
         print(f"Training {name}, Params: {params}, Data: {data_identity}")
         result = {
             **identity,
-            "predictions": train(X_train, y_train, X_test, params).tolist(),
+            "predictions": (
+                train(X_train, y_train, params)
+                .predict_data(X_test)
+                .tolist()
+            ),
         }
         dump_result(hash, result)

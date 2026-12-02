@@ -75,7 +75,8 @@ def numeric_summary(df, cols):
 def segment_consistency(df):
     """Cross-check the segment label against the band implied by the amount."""
     lbl = (
-        df["purchase_segment"].str.extract(r"^\s*(\d)\)", expand=False).astype("float")
+        df["purchase_segment"].str.extract(
+            r"^\s*(\d)\)", expand=False).astype("float")
     )
     reb = (
         pd.cut(
@@ -146,8 +147,9 @@ def missing_profile(df):
     print(prof.to_string())
     return prof
 
+
 def inspect_data(raw_train, raw_deploy):
-        # Text-level first impression: must run before the numeric cast,
+    # Text-level first impression: must run before the numeric cast,
     # otherwise '3) 200 - 350' and '1,000 +' are converted away
     overview(raw_train, "campaign_data")
     overview(raw_deploy, "next_campaign")
@@ -160,25 +162,29 @@ def inspect_data(raw_train, raw_deploy):
     numeric_summary(raw_train, cfg.NUM_COLS + ["visit"])
 
     print(f"\ntrain {raw_train.shape}  deploy {raw_deploy.shape}")
-    print("columns present in train only:", sorted(set(raw_train) - set(raw_deploy)))
+    print("columns present in train only:",
+          sorted(set(raw_train) - set(raw_deploy)))
 
     print("\n--- purchase_segment consistency ---")
     for nm, d in (("campaign_data", raw_train), ("next_campaign", raw_deploy)):
         cons = segment_consistency(d)
         print(
-            f"  {nm:14s} checked {cons['checked']:,} | mismatch {cons['mismatch']} "
+            f"  {nm:14s} checked {cons['checked']
+                :,} | mismatch {cons['mismatch']} "
             f"| label missing {cons['label_missing']}"
         )
 
     print("\n--- Category levels ---")
     print(
-        raw_train[["zip_area", "channel", "email_segment", "delivery", "marriage"]]
+        raw_train[["zip_area", "channel",
+                   "email_segment", "delivery", "marriage"]]
         .apply(lambda s: sorted(s.dropna().unique()))
         .to_string()
     )
 
     print("\n--- Duplicates and ID integrity ---")
-    print("duplicate Customer_ID:", int(raw_train["Customer_ID"].duplicated().sum()))
+    print("duplicate Customer_ID:", int(
+        raw_train["Customer_ID"].duplicated().sum()))
     print(
         "ID overlap between files:",
         len(set(raw_train["Customer_ID"]) & set(raw_deploy["Customer_ID"])),
@@ -201,7 +207,8 @@ def inspect_data(raw_train, raw_deploy):
         rates = [
             round(
                 float(
-                    raw_train.loc[raw_train["email_segment"] == a, c].isna().mean()
+                    raw_train.loc[raw_train["email_segment"]
+                                  == a, c].isna().mean()
                     * 100
                 ),
                 2,
