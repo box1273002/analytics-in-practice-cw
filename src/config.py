@@ -110,15 +110,18 @@ EVAL_MODELS: dict[str, tuple[TrainingFunction, dict | list]] = {
     "naive_bayes": (train_naive_bayes, {}),
     "svm": (
         train_svm,
-        [{
-            "kernel": ["rbf", "linear", "sigmoid"],
-            "class_weight": ["balanced"]
-        },
+        [
             {
-            "kernel": ["poly"],
-            "degree": [2, 3, 4, 5],
-            "class_weight": ["balanced"]
-        }]
+                "kernel": ["rbf", "linear", "sigmoid"],
+                "class_weight": ["balanced"],
+                "C": [0.01, 0.05, 0.1, 0.5]
+            },
+            {
+                "kernel": ["poly"],
+                "degree": [2, 3, 4, 5],
+                "class_weight": ["balanced"],
+                "C": [0.01, 0.05, 0.1, 0.5]
+            }]
     )
 
 }

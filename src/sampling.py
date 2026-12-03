@@ -8,10 +8,9 @@ from imblearn.under_sampling import RandomUnderSampler
 DataPairs = tuple[npt.NDArray, npt.NDArray]
 
 
-def split_and_balance_data(
+def split_data(
         X: npt.NDArray,
         y: npt.NDArray,
-        method: Literal["oversampling", "undersampling"] | None = None
 ) -> tuple[DataPairs, DataPairs, DataPairs]:
     # Splitting between training and (test + eval)
     X_train, X_test, y_train, y_test = train_test_split(
@@ -20,13 +19,21 @@ def split_and_balance_data(
     X_test, X_eval, y_test, y_eval = train_test_split(
         X_test, y_test, test_size=0.5, random_state=42, stratify=y_test
     )
+    return (X_train, y_train), (X_test, y_test), (X_eval, y_eval)
+
+
+def balance_data(
+        X: npt.NDArray,
+        y: npt.NDArray,
+        method: Literal["oversampling", "undersampling"] | None = None
+) -> DataPairs:
+
     match method:
         case "oversampling":
             sampler = RandomOverSampler(random_state=42)
-            X_sampled, y_sampled = sampler.fit_resample(X_train, y_train)
+            return sampler.fit_resample(X, y)
         case "undersampling":
             sampler = RandomUnderSampler(random_state=42)
-            X_sampled, y_sampled = sampler.fit_resample(X_train, y_train)
+            return sampler.fit_resample(X, y)
         case _:
-            X_sampled, y_sampled = X_train, y_train
-    return (X_sampled, y_sampled), (X_test, y_test), (X_eval, y_eval)
+            return X, y

@@ -57,7 +57,6 @@ def get_expanded(
 
 def train_models(
     X_train: npt.NDArray,
-    X_test: npt.NDArray,
     y_train: npt.NDArray,
     data_identity: dict
 ) -> None:
