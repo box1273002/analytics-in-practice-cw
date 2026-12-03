@@ -13,12 +13,8 @@ def handle_missing_recency(
     recency: missing group is 25.7% high band (observed 11.7%), visit 30.6% vs 15.3%
        Zero-filling would read as 'bought this month' (the opposite direction);
        median-filling would read as an average customer.
-       Median filling used as there isn't a better solution. (Performance to be assessed
-       with and without this feature)
     """
     df = df.copy()
-    df["recency_missing"] = df["recency"].isna().astype(int)
-    df["recency"] = df["recency"].fillna(df["recency"].median())
     logs.append(
         (
             "median-imputation",
@@ -58,9 +54,7 @@ def handle_missing_satisfacation(
     """
     df = df.copy()
     df["satisfaction_missing"] = df["satisfaction_score"].isna().astype(int)
-    df["satisfaction_score"] = df["satisfaction_score"].fillna(
-        df["satisfaction_score"].median()
-    )
+
     logs.append(
         (
             "median-imputation",

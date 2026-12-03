@@ -1,7 +1,6 @@
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import RandomForestClassifier
 from xgboost import XGBClassifier
-import numpy as np
 import numpy.typing as npt
 from typing import Dict
 from models.common import ModelWrapper, sklearn_predict_proba

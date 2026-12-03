@@ -1,6 +1,8 @@
 import numpy.typing as npt
-from sklearn.naive_bayes import GaussianNB
+from sklearn.naive_bayes import BernoulliNB
 from models.common import ModelWrapper, sklearn_predict_proba
+from sklearn.pipeline import Pipeline
+from sklearn.impute import SimpleImputer
 
 
 def train_naive_bayes(
@@ -8,10 +10,13 @@ def train_naive_bayes(
     train_y: npt.NDArray,
     params: dict
 ) -> ModelWrapper:
-    model = GaussianNB(**params)
-    model.fit(train_x, train_y)
+    pipeline = Pipeline([
+        ("imputer", SimpleImputer(strategy="median")),
+        ("model", BernoulliNB(**params))
+    ])
+    pipeline.fit(train_x, train_y)
 
     return ModelWrapper(
-        model,
+        pipeline,
         sklearn_predict_proba
     )

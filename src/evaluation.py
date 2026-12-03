@@ -40,3 +40,10 @@ def evaluate_models(X: npt.NDArray, y: npt.NDArray):
         info["results"] = results
         for key, value in results.items():
             print(f"{key}: {value}")
+        info_path.write_text(
+            json.dumps(
+                info,
+                sort_keys=True,
+                indent=4
+            )
+        )
