@@ -5,19 +5,27 @@ IB9BW0 Analytics in Practice | Phase 2: Modelling and Evaluation
 Input:  campaign_data.csv (52,000 x 21), next_campaign.csv (12,000 x 20)
 Output: audit printed to stdout; figures and the recommendation file written to outputs/.
 
-Design (see the group's modelling note):
-  * The target is visit, but the object of interest is the INCREMENTAL visit
-    probability: P(visit | e-mail) - P(visit | no e-mail). The campaign was
-    randomised, so the control arm identifies the baseline.
-  * One model with the arm as a decision variable, not three per-arm models:
-    all 52,000 rows are used and the trees can learn arm x customer interactions.
-  * Three classification models (logistic regression, decision tree, XGBoost)
-    plus a random forest as a fourth check that separates averaging from boosting.
-  * Models are compared on expected profit, chosen by out-of-fold predictions on
+Design (see the group's modelling note and the decision log):
+  * The campaign was randomised into three arms, so the object of interest is the
+    INCREMENTAL visit probability: P(visit | e-mail) - P(visit | no e-mail), not
+    P(visit) alone. A customer who would have visited anyway earns the campaign
+    nothing, so a model of P(visit) alone cannot support a mailing decision.
+  * The smallest sufficient statistic for the decision is the triple
+    (p_Mens, p_Womens, p_No): profit is linear in the probabilities, so any
+    collapsed version (one P(visit), one increment) loses what the argmax needs.
+  * One model per family with the arm as a decision variable, not three models per
+    arm: every row is used and the trees learn arm x customer interactions.
+  * Four families are compared - logistic regression, a single tree, XGBoost and a
+    random forest - plus a logistic regression with explicit arm x feature
+    interactions, which is the interpretable way to allow heterogeneity.
+  * Models are compared on the design-based (IPS) value computed out of fold on
     the training set; the test set is touched once.
-  * The same decision is shown in two formats: the workshop's two-by-two
-    ("e-mail this customer" as the positive call) and a three-by-two ledger
-    that removes the free riders the control arm reveals.
+  * next_campaign.csv: the 12,000 are Universal Plus's NEXT campaign, still to be
+    decided. Its email_segment and spend columns are schema artefacts copied from
+    the test campaign (spend is measured in the same two-week window as visit, so
+    spend > 0 implies visit = 1). Neither is used as an input, and the file is not
+    used to evaluate the model. The system outputs three counterfactual
+    probabilities per customer and the action they imply.
 
 Path: set AIP_DATA_DIR to the folder holding the two CSV files, or replace the
       placeholder below.
@@ -37,7 +45,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from sklearn.base import clone
+from sklearn.base import BaseEstimator, ClassifierMixin, clone
 from sklearn.calibration import calibration_curve
 from sklearn.compose import ColumnTransformer
 from sklearn.dummy import DummyClassifier
@@ -73,6 +81,10 @@ BREAKEVEN_PP = COST_PER_EMAIL / VALUE_PER_VISIT * 100   # 12.5pp
 
 ARMS = ["Mens E-Mail", "Womens E-Mail", "No E-Mail"]
 CONTROL = "No E-Mail"
+# Level order for the reference coding: the control arm is the baseline, so its
+# dummy is the one that gets dropped and every arm coefficient reads as "vs none".
+ARM_LEVELS = ["No E-Mail", "Mens E-Mail", "Womens E-Mail"]
+
 SEED = 123
 N_BOOT = 1000
 
@@ -118,6 +130,18 @@ def parse_segment(df):
             .pipe(lambda s: pd.cut(s, bins=SEG_BINS, labels=False, right=False)) + 1)
 
 
+def segment_agreement(df):
+    """Compare the published band with the band rebuilt from the amount.
+
+    The two should agree for every row; any disagreement would mean the band is
+    not a function of the amount, which is the only reason to keep both columns.
+    """
+    given = df["purchase_segment"].astype(str).str.extract(r"^(\d)\)")[0]
+    built = parse_segment(df)
+    ok = pd.to_numeric(given, errors="coerce") == built
+    return float(ok.mean() * 100), int(ok.isna().sum())
+
+
 def prepare(df, is_training):
     """Re-apply the Phase 1 decisions, then add email_segment as the decision variable.
 
@@ -125,6 +149,21 @@ def prepare(df, is_training):
     their NaN so that the tree models can use missingness as information; the
     logistic regression imputes inside its own pipeline, so the imputation is
     fitted on training folds only.
+
+    Variable types follow readme.txt:
+      drop       account (constant 1 in both files), spend (measured after the
+                 campaign, in the same two weeks as visit), purchase_segment
+                 (a band of purchase, kept only as a cross-check)
+      continuous recency, purchase, age, satisfaction_score
+      binary     mens, womens, new_customer, dependent, employed, phone,
+                 payment_card and the three *_missing flags - 0/1 as numbers,
+                 which is exactly what a one-hot encoding of a two-level column
+                 would produce, so nothing is lost
+      nominal    zip_area, channel, delivery (1 home / 2 work / 3 multiple),
+                 marriage (0 other / 1 married / 2 single), email_segment.
+                 delivery and marriage carry integer codes but the codes have no
+                 order or scale, so both are handled as categories, never as
+                 numbers. satisfaction_score is ordinal 1..10 and stays numeric.
     """
     df = df.copy()
     ids = df.pop("Customer_ID")
@@ -133,12 +172,11 @@ def prepare(df, is_training):
     if df["account"].nunique(dropna=False) == 1:
         df = df.drop(columns=["account"])
 
-    # post-outcome variable: spend>0 implies visit
+    # post-outcome variable: spend is measured in the same window as visit
     df = df.drop(columns=["spend"])
 
-    # coarse copy of purchase; keep the continuous amount, rebuild the band for reporting
+    # coarse copy of purchase: redundant with the continuous amount
     df["purchase"] = pd.to_numeric(df["purchase"], errors="coerce")
-    df["purchase_segment_ord"] = parse_segment(df)
     df = df.drop(columns=["purchase_segment"])
 
     for c in ["recency", "age", "satisfaction_score"]:
@@ -151,7 +189,7 @@ def prepare(df, is_training):
     for c in ["zip_area", "channel"]:
         df[c] = df[c].fillna("Unknown")
 
-    # numeric codes that are categories
+    # integer codes that are nominal categories, not quantities
     for c in ["delivery", "marriage"]:
         s = pd.to_numeric(df[c], errors="coerce").astype("Int64").astype(str)
         df[c] = s.replace({"<NA>": "Unknown", "nan": "Unknown"})
@@ -182,18 +220,35 @@ def section(title):
 # ----------------------------------------------------------------
 # 3. Preprocessing pipelines
 # ----------------------------------------------------------------
-def make_onehot():
+def make_onehot(drop=None, categories="auto"):
     """Dense output so that every downstream model accepts the same matrix."""
     return OneHotEncoder(handle_unknown="ignore", sparse_output=False,
-                         dtype=np.float64)
+                         dtype=np.float64, drop=drop, categories=categories)
 
 
-def prep_for_linear():
+def explicit_categories(frame):
+    """Category levels in a fixed order, so drop='first' drops the control arm.
+
+    Without an explicit order scikit-learn drops the alphabetically first level,
+    which for email_segment is 'Mens E-Mail' - the reference level would silently
+    become the men's campaign and every coefficient would be read against it.
+    """
+    levels = []
+    for c in CAT_FEATURES:
+        if c == "email_segment":
+            levels.append(ARM_LEVELS)
+        else:
+            levels.append(sorted(frame[c].astype(str).unique()))
+    return levels
+
+
+def prep_for_linear(drop=None, categories="auto"):
     """Linear model: imputation is unavoidable, so it is fitted inside the pipeline."""
     num = Pipeline([("impute", SimpleImputer(strategy="median")),
                     ("scale", StandardScaler())])
     return ColumnTransformer(
-        [("num", num, NUM_FEATURES), ("cat", make_onehot(), CAT_FEATURES)],
+        [("num", num, NUM_FEATURES),
+         ("cat", make_onehot(drop=drop, categories=categories), CAT_FEATURES)],
         sparse_threshold=1.0).set_output(transform="pandas")
 
 
@@ -228,6 +283,40 @@ def decide(probs, p_control, value=VALUE_PER_VISIT, cost=COST_PER_EMAIL):
     return action, ev.max(axis=1), ev
 
 
+def value_of_actions(action, probs, value=VALUE_PER_VISIT, cost=COST_PER_EMAIL):
+    """Expected profit per customer under a given (possibly constrained) policy."""
+    ev = expected_values(probs, probs[CONTROL], value, cost)
+    chosen = pd.Series(
+        np.select([action.values == "Mens E-Mail", action.values == "Womens E-Mail"],
+                  [ev["Mens E-Mail"].values, ev["Womens E-Mail"].values],
+                  default=ev["No E-Mail"].values),
+        index=action.index)
+    return float(chosen.mean()), chosen
+
+
+def quota_policy(probs, emails_per_arm=None, value=VALUE_PER_VISIT,
+                 cost=COST_PER_EMAIL):
+    """The same decision under a fixed allocation: exactly k e-mails to each arm.
+
+    The client may insist on keeping the 1:1:1 design instead of trusting a
+    model-driven mix. This is a scenario, not a statement about the file: pick the
+    2k customers with the largest gain from any e-mail, then split them between
+    the arms by their differential, respecting the cap on each arm.
+    """
+    n = len(probs[CONTROL])
+    k = n // 3 if emails_per_arm is None else emails_per_arm
+    p0 = probs[CONTROL]
+    d_m = value * probs["Mens E-Mail"] - cost - value * p0
+    d_w = value * probs["Womens E-Mail"] - cost - value * p0
+    best_gain = pd.concat([d_m, d_w], axis=1).max(axis=1)
+    chosen = best_gain.nlargest(min(2 * k, n)).index
+    gap = (d_m - d_w).loc[chosen].sort_values(ascending=False)
+    action = pd.Series(CONTROL, index=d_m.index)
+    action.loc[gap.index[:k]] = "Mens E-Mail"
+    action.loc[gap.index[k:2 * k]] = "Womens E-Mail"
+    return action
+
+
 def policy_value_model_implied(ev_by_customer):
     """Value of the policy under the model's own beliefs, in pounds per customer.
 
@@ -245,7 +334,8 @@ def policy_value_ips(action, y, arm_observed, value=VALUE_PER_VISIT,
     Each customer contributes its realised outcome only when the policy agrees
     with the arm the customer actually received; the outcome is then reweighted
     by 1/propensity. Unbiased when assignment was random and customers do not
-    interfere with each other.
+    interfere with each other. Unlike the model-implied value, it cannot reward a
+    model for being overconfident, which is why it selects the final model.
     """
     matched = (action.values == arm_observed.values).astype(float)
     sent = (action.values != CONTROL).astype(float)
@@ -264,13 +354,65 @@ def bootstrap_ci(reward, n_boot=N_BOOT, seed=SEED):
 
 
 # ----------------------------------------------------------------
-# 5. Out-of-fold probabilities for every arm
+# 5. A logistic regression that can express heterogeneity
+# ----------------------------------------------------------------
+class ArmInteractedLogit(BaseEstimator, ClassifierMixin):
+    """Logistic regression with the arm as a decision variable and arm x feature terms.
+
+    The plain main-effects model is a fine producer of P(visit) but a poor producer
+    of the increment: with a shared slope the predicted increment is a nearly
+    fixed multiple of the baseline probability (correlation 0.99 on this data),
+    so the customers it wants to e-mail are simply the ones who would have come
+    anyway - the free riders. Adding one interaction block per treatment arm lets
+    the effect of the e-mail depend on the customer, which is the whole point of
+    targeting, while every term stays a coefficient that can be read and argued.
+
+    The control arm is the reference: its dummy and its interaction block are
+    omitted, so the design is [features, arm_M, arm_W, arm_M * features] with the
+    same identifiable parameterisation a reference-coded model would have.
+    """
+
+    def __init__(self, C=0.1):
+        self.C = C
+
+    def _split(self, Z):
+        cols = list(Z.columns)
+        arm_cols = [c for c in cols if c.startswith("cat__email_segment_")]
+        treat_cols = [c for c in arm_cols if not c.endswith(CONTROL)]
+        other_cols = [c for c in cols if c not in arm_cols]
+        return other_cols, treat_cols
+
+    def _design(self, Z):
+        O = Z[self.other_cols_].to_numpy(dtype=float)
+        A = Z[self.treat_cols_].to_numpy(dtype=float)
+        inter = np.hstack([A[:, [i]] * O for i in range(A.shape[1])])
+        return np.hstack([O, A, inter])
+
+    def fit(self, X, y):
+        self.prep_ = prep_for_linear()
+        Z = self.prep_.fit_transform(X)
+        self.other_cols_, self.treat_cols_ = self._split(Z)
+        self.clf_ = LogisticRegression(C=self.C, max_iter=3000)
+        self.clf_.fit(self._design(Z), y)
+        self.classes_ = self.clf_.classes_
+        return self
+
+    def predict_proba(self, X):
+        return self.clf_.predict_proba(self._design(self.prep_.transform(X)))
+
+    def predict(self, X):
+        return self.clf_.predict(self._design(self.prep_.transform(X)))
+
+
+# ----------------------------------------------------------------
+# 6. Out-of-fold probabilities for every arm
 # ----------------------------------------------------------------
 def oof_arm_probabilities(model, X, y, arms=ARMS, n_splits=5, seed=42):
     """Score every training customer with a model that has not seen them.
 
     For each fold the model is fitted once and asked for its probability under
-    all three arms, so the policy can be evaluated out of fold.
+    all three arms, so the policy can be evaluated out of fold. The fold split is
+    stratified by visit x arm, so every fold contains all three arms.
     """
     probs = {a: np.zeros(len(X)) for a in arms}
     strat = (y.astype(str) + "|" + X["email_segment"].astype(str)).values
@@ -324,7 +466,7 @@ def gain_table(model_probs, y, shares=(0.1, 0.2, 0.3)):
 
 
 # ----------------------------------------------------------------
-# 6. Main
+# 7. Main
 # ----------------------------------------------------------------
 def main():
     check_data_dir()
@@ -340,13 +482,43 @@ def main():
           f"break-even increment {BREAKEVEN_PP:.1f}pp   "
           f"value per visit GBP {VALUE_PER_VISIT:.2f}")
 
+    print("\nvariable types used by the models (readme.txt):")
+    print("  continuous      recency, purchase, age, satisfaction_score -> median impute + scale")
+    print("  binary 0/1      mens, womens, new_customer, dependent, employed, phone,")
+    print("                  payment_card, *_missing -> numeric (same matrix as a dummy)")
+    print("  nominal         zip_area, channel, delivery (1 home/2 work/3 multiple),")
+    print("                  marriage (0 other/1 married/2 single), email_segment -> one-hot")
+    print("                  the integer codes of delivery and marriage are labels, not quantities")
+    print("  dropped         account (constant), spend (post-outcome),")
+    print("                  purchase_segment (a band of purchase)")
+
+    print(f"\naccount is constant at {raw_train['account'].nunique()} level(s) in the "
+          f"training file and {raw_deploy['account'].nunique()} in the deployment file "
+          f"-> no information, dropped.")
+    agree, na = segment_agreement(raw_train)
+    print(f"purchase_segment agrees with the band rebuilt from purchase for {agree:.2f}% "
+          f"of rows ({na} unparseable) -> redundant with the continuous amount, dropped.")
+
     # Leakage check on the raw file, kept as evidence for the decision log.
     spend = pd.to_numeric(raw_train["spend"], errors="coerce").fillna(0)
     y_all = train["visit"].values
     print(f"\nLeakage check: spend>0 as a single predictor gives AUC "
           f"{roc_auc_score(y_all, (spend > 0).astype(int)):.4f} "
           f"and accuracy {((spend > 0).astype(int) == y_all).mean() * 100:.2f}%.")
-    print("spend is therefore excluded from every model below.")
+    both = ((spend > 0) & (y_all == 0)).sum()
+    print(f"  rows with spend>0 but visit=0: {both} -> spend>0 is equivalent to visit=1, "
+          f"so spend is a post-outcome column and is excluded from every model.")
+    print(f"  spend is still the source of the board's GBP {SPEND_PER_VISIT:.0f} figure: "
+          f"mean spend among visitors is GBP {spend[y_all == 1].mean():.2f}.")
+
+    print("\ndeployment-domain check (feature ranges, train vs next campaign):")
+    for c in ["recency", "purchase", "age", "satisfaction_score"]:
+        print(f"  {c:18s} train [{train[c].min():7.2f}, {train[c].max():7.2f}]   "
+              f"deploy [{deploy[c].min():7.2f}, {deploy[c].max():7.2f}]")
+    print(f"  satisfaction_score: {int(train['satisfaction_score'].min())} is the lowest "
+          f"value observed in training but {int(deploy['satisfaction_score'].min())} "
+          f"occurs in the deployment file -> keeps its numeric treatment, so an unseen")
+    print("  low score is an extrapolation rather than a silently zeroed dummy.")
 
     # ---------------- split ----------------
     section("1. Split: 70/30, stratified by visit x arm")
@@ -389,7 +561,7 @@ def main():
           f"- {y_test.mean() * 100:.2f}% of customers do visit, so accuracy says nothing.")
 
     # ---------------- models ----------------
-    section("3. Three models, tuned on the training set only")
+    section("3. Five models, tuned on the training set only")
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
 
     logreg = Pipeline([("prep", prep_for_linear()),
@@ -398,7 +570,8 @@ def main():
         logreg, {"clf__C": [0.1, 1.0, 10.0]},
         cv=cv, scoring="roc_auc", n_jobs=-1, error_score="raise")
     logreg_grid.fit(X_train, y_train)
-    print(f"\nLogistic regression  best C={logreg_grid.best_params_['clf__C']}, "
+    best_C = logreg_grid.best_params_["clf__C"]
+    print(f"\nLogistic regression          best C={best_C}, "
           f"CV AUC {logreg_grid.best_score_:.4f}")
 
     tree = Pipeline([("prep", prep_for_trees()),
@@ -407,7 +580,7 @@ def main():
         tree, {"clf__max_depth": [3, 4, 5, 6], "clf__min_samples_leaf": [20, 50, 100]},
         cv=cv, scoring="roc_auc", n_jobs=-1, error_score="raise")
     tree_grid.fit(X_train, y_train)
-    print(f"Decision tree        best {tree_grid.best_params_}, "
+    print(f"Decision tree                best {tree_grid.best_params_}, "
           f"CV AUC {tree_grid.best_score_:.4f}")
 
     # default settings first: the overfitting story the course asks for
@@ -425,7 +598,7 @@ def main():
         xgb, {"clf__max_depth": [2, 3, 4, 6], "clf__learning_rate": [0.05, 0.1, 0.3]},
         cv=cv, scoring="roc_auc", n_jobs=-1, error_score="raise")
     xgb_grid.fit(X_train, y_train)
-    print(f"XGBoost              best {xgb_grid.best_params_}, "
+    print(f"XGBoost                      best {xgb_grid.best_params_}, "
           f"CV AUC {xgb_grid.best_score_:.4f}")
     print(f"  default XGBoost CV AUC {cross_val_auc(xgb_default, X_train, y_train, cv):.4f} "
           f"(depth 6, learning rate 0.3)")
@@ -437,11 +610,18 @@ def main():
         rf, {"clf__min_samples_leaf": [10, 50], "clf__max_features": ["sqrt", 0.5]},
         cv=cv, scoring="roc_auc", n_jobs=-1, error_score="raise")
     rf_grid.fit(X_train, y_train)
-    print(f"Random forest (check) best {rf_grid.best_params_}, "
+    print(f"Random forest (check)        best {rf_grid.best_params_}, "
           f"CV AUC {rf_grid.best_score_:.4f}")
+
+    # Plain main effects cannot express heterogeneity; the interaction block can,
+    # and every term is still a readable coefficient.
+    best_C_int, cv_int, grid_int = cv_auc_interacted(X_train, y_train, [0.05, 0.1, 0.3])
+    print(f"Logistic + arm interactions  best C={best_C_int}, CV AUC {cv_int:.4f}")
+    lin_int = ArmInteractedLogit(C=best_C_int).fit(X_train, y_train)
 
     models = {
         "Logistic regression": logreg_grid.best_estimator_,
+        "Logistic + interactions": lin_int,
         "Decision tree": tree_grid.best_estimator_,
         "XGBoost": xgb_grid.best_estimator_,
         "Random forest": rf_grid.best_estimator_,
@@ -451,17 +631,68 @@ def main():
     # was fitted on than on rows it has never seen. Reported for every model, plus
     # the untuned XGBoost, so the size of the gap can be compared rather than assumed.
     print("\ntrain vs test discrimination (score = P(visit) under random assignment):")
-    print(f"{'model':22s} {'train AUC':>10s} {'test AUC':>9s} {'gap':>7s}")
+    print(f"{'model':26s} {'train AUC':>10s} {'test AUC':>9s} {'gap':>7s}")
     for name, m in models.items():
         tr = roc_auc_score(y_train, averaged_probability(predict_all_arms(m, X_train)))
         te = roc_auc_score(y_test, averaged_probability(predict_all_arms(m, X_test)))
-        print(f"{name:22s} {tr:10.4f} {te:9.4f} {tr - te:+7.4f}")
+        print(f"{name:26s} {tr:10.4f} {te:9.4f} {tr - te:+7.4f}")
     tr_d = roc_auc_score(y_train, averaged_probability(predict_all_arms(xgb_default, X_train)))
     te_d = roc_auc_score(y_test, averaged_probability(predict_all_arms(xgb_default, X_test)))
-    print(f"{'XGBoost (default)':22s} {tr_d:10.4f} {te_d:9.4f} {tr_d - te_d:+7.4f}")
+    print(f"{'XGBoost (default)':26s} {tr_d:10.4f} {te_d:9.4f} {tr_d - te_d:+7.4f}")
+
+    print("\nhow much heterogeneity does the linear model actually allow?")
+    print("(correlation between the predicted Mens increment and the baseline probability)")
+    for name in ["Logistic regression", "Logistic + interactions"]:
+        p = predict_all_arms(models[name], X_test)
+        tau_m = (p["Mens E-Mail"] - p[CONTROL]).values
+        corr = float(np.corrcoef(tau_m, p[CONTROL].values)[0, 1])
+        lo, hi = np.percentile(tau_m, [5, 95]) * 100
+        print(f"  {name:26s} corr {corr:+.3f}   increment p5-p95 [{lo:+.1f}, {hi:+.1f}]pp")
+    print(f"  the randomised arm difference is {(arm_rate['Mens E-Mail'] - arm_rate[CONTROL]) * 100:+.2f}pp")
+
+    print("\ncriterion check: gini against entropy (depth 4, leaf 50)")
+    crit_actions = {}
+    for crit in ["gini", "entropy"]:
+        t = Pipeline([("prep", prep_for_trees()),
+                      ("clf", DecisionTreeClassifier(criterion=crit, max_depth=4,
+                                                     min_samples_leaf=50,
+                                                     random_state=SEED))]).fit(X_train, y_train)
+        p = predict_all_arms(t, X_test)
+        a_, e_, _ = decide({"Mens E-Mail": p["Mens E-Mail"],
+                            "Womens E-Mail": p["Womens E-Mail"]}, p[CONTROL])
+        crit_actions[crit] = a_
+        print(f"  {crit:8s} test AUC {roc_auc_score(y_test, averaged_probability(p)):.4f}   "
+              f"send rate {(a_ != CONTROL).mean() * 100:5.1f}%   "
+              f"value GBP {policy_value_model_implied(e_):.2f}")
+    print(f"  actions that differ between the two criteria: "
+          f"{(crit_actions['gini'].values != crit_actions['entropy'].values).mean() * 100:.2f}%")
+    print("  the two criteria rank candidate splits almost identically here, so the")
+    print("  choice of impurity measure is not what limits a single tree - the limit is")
+    print("  that the tree optimises the purity of visit, not the increment.")
+
+    # ---------------- read the linear model ----------------
+    section("4. What the linear model says (reference coding, control arm as baseline)")
+    cats = explicit_categories(train)
+    lin_prep = prep_for_linear(drop="first", categories=cats)
+    Z_lin = lin_prep.fit_transform(X_train)
+    lin = LogisticRegression(C=best_C, max_iter=3000).fit(Z_lin, y_train)
+    coef = pd.Series(lin.coef_[0], index=list(Z_lin.columns))
+    print("arm coefficients, probability scale: log-odds relative to No E-Mail")
+    for a in ["Mens E-Mail", "Womens E-Mail"]:
+        k = "cat__email_segment_" + a
+        print(f"  {a:14s} beta {coef[k]:+.4f}   odds ratio {np.exp(coef[k]):.2f}   "
+              f"(odds of a visit vs the no-e-mail arm)")
+    print("  a coefficient is one number for the whole arm, which is exactly the")
+    print("  limitation: it says the campaign works on average, not on whom.")
+    print("\nlargest standardised coefficients among the customer attributes:")
+    attrs = coef.drop([c for c in coef.index if c.startswith("cat__email_segment_")])
+    for k, v in attrs.abs().sort_values(ascending=False).head(8).items():
+        print(f"  {k:44s} {attrs[k]:+.4f}")
+    print("  continuous columns are scaled, so these are per standard deviation;")
+    print("  0/1 columns are scaled too, so a coefficient is not a per-unit change.")
 
     # ---------------- out-of-fold policy on the training set ----------------
-    section("4. Choose the threshold and the model on out-of-fold predictions")
+    section("5. Choose the model on out-of-fold predictions (training set only)")
     oof = {}
     for name, m in models.items():
         print(f"  scoring out of fold: {name}")
@@ -477,15 +708,15 @@ def main():
                      "ips_lo": ips_lo, "ips_hi": ips_hi}
 
     print("\nout-of-fold policy value on the training set, by model:")
-    print(f"{'model':22s} {'send rate':>10s} {'model-implied':>14s} {'design-based':>13s}")
+    print(f"{'model':26s} {'send rate':>10s} {'model-implied':>14s} {'design-based':>13s}")
     for name, d in oof.items():
-        print(f"{name:22s} {(d['action'] != CONTROL).mean() * 100:9.1f}% "
+        print(f"{name:26s} {(d['action'] != CONTROL).mean() * 100:9.1f}% "
               f"GBP {d['implied']:10.2f} GBP {d['ips']:10.2f}")
 
     print("\ncost sensitivity (XGBoost, out of fold): break-even shifts with the price of an e-mail")
     for c in [2.0, 3.5, 5.0, 7.0]:
         action_c, ev_c = decide({"Mens E-Mail": oof["XGBoost"]["probs"]["Mens E-Mail"],
-                                 "Womens E-Mail": oof["XGBoost"]["probs"]["Womens E-Mail"]},
+                                "Womens E-Mail": oof["XGBoost"]["probs"]["Womens E-Mail"]},
                                 oof["XGBoost"]["probs"][CONTROL], cost=c)[0:2]
         print(f"  cost GBP {c:.2f}  send rate {(action_c != CONTROL).mean() * 100:5.1f}%   "
               f"value GBP {policy_value_model_implied(ev_c):.2f} per customer")
@@ -496,7 +727,7 @@ def main():
     print(f"\nselected on the design-based estimate: {best_name}")
 
     # ---------------- final fit and the single test check ----------------
-    section("5. Final fit, then the test set is used once")
+    section("6. Final fit, then the test set is used once")
     final = models[best_name]
     probs_te = predict_all_arms(final, X_test)
     action_te, ev_te, _ = decide(
@@ -513,7 +744,7 @@ def main():
     print(f"  send rate             {(action_te != CONTROL).mean() * 100:.1f}% of customers")
     print(f"  action mix            {action_te.value_counts().to_dict()}")
 
-    print("\nother models under the same estimator (for the comparison table):")
+    print("\nthe other models under the same estimator, and the same test rows:")
     rows = []
     test_probs = {best_name: probs_te}
     for name, m in models.items():
@@ -532,9 +763,11 @@ def main():
                      "brier": round(brier_score_loss(y_test, p_bar_m), 4)})
     comparison = pd.DataFrame(rows).sort_values("ips", ascending=False)
     print(comparison.to_string(index=False))
+    print("  the spread in AUC is small while the spread in value is large: ranking")
+    print("  the outcome and choosing whom to e-mail are different problems.")
 
     # ---------------- discrimination, calibration, gain ----------------
-    section("6. How well does the score separate visitors?")
+    section("7. How well does the score separate visitors?")
     # score that drives the decision (kept for the ledger)
     score_te = pd.Series(
         np.where(action_te == "Mens E-Mail", probs_te["Mens E-Mail"],
@@ -548,6 +781,9 @@ def main():
     print(f"average precision                    {average_precision_score(y_test, p_bar):.4f} "
           f"(baseline {y_test.mean():.4f})")
     print(f"Brier score                          {brier_score_loss(y_test, p_bar):.4f}")
+    print("  AUC and AP answer 'who visits', not 'who visits because of the e-mail'.")
+    print("  They are reported for comparability with the workshop; the decision is")
+    print("  judged below on the increment and on money.")
 
     print("\ncalibration by arm (predicted vs observed, same arm):")
     for a in ARMS:
@@ -559,6 +795,9 @@ def main():
     print("\ncalibration (random-assignment prediction, deciles):")
     for a_, b_ in zip(mpv, fop):
         print(f"  predicted {a_ * 100:5.1f}%   observed {b_ * 100:5.1f}%")
+    print("  calibration matters here because the rule multiplies a probability by")
+    print(f"  GBP {VALUE_PER_VISIT:.2f}: a systematic bias moves the {BREAKEVEN_PP:.1f}pp "
+          f"break-even and flips the decision.")
 
     print("\ncumulative gain and lift, ranked by predicted increment (max arm minus control):")
     tau = pd.Series(np.maximum(probs_te["Mens E-Mail"].values,
@@ -574,7 +813,7 @@ def main():
 
     # Same ranking exercise for every model, so the curves can be compared the way
     # the workshop compares them, rather than only reporting the winner.
-    print("\nthe same three cut-offs across all four models:")
+    print("\nthe same three cut-offs across all models:")
     print(gain_table(test_probs, y_test).to_string(index=False))
 
     print("\nvalidation in the segment the policy most wants to e-mail (top decile of predicted visit rate):")
@@ -592,7 +831,7 @@ def main():
           f"(break-even {BREAKEVEN_PP:.1f}pp)")
 
     # ---------------- the two-by-two view at the operating point ----------------
-    section("7. The two-by-two view: 'e-mail this customer' treated as the positive call")
+    section("8. The two-by-two view: 'e-mail this customer' treated as the positive call")
     # The workshop reads the decision off a confusion matrix at a threshold. Two
     # things have to change here. First, the positive call is not "predicted to
     # visit" but "predicted to visit *because of* the e-mail", i.e. an increment
@@ -628,13 +867,15 @@ def main():
           f"accuracy {(tp + tn) / len(y_m) * 100:5.1f}%")
     print(f"  the do-nothing classifier would score {(y_m == 0).mean() * 100:.1f}% accuracy "
           f"and capture none of the {y_m.sum():,} visits, so accuracy is not used to choose.")
+    print("  recall is high because the positive call is 'the e-mail is worth sending',")
+    print("  which is true for most visitors; the informative number is precision.")
     gross = VALUE_PER_VISIT * tp - COST_PER_EMAIL * (tp + fp)
     print(f"\n  gross contribution on this subsample GBP {gross:,.0f} = "
           f"{tp:,} visits x {VALUE_PER_VISIT:.2f} - {tp + fp:,} e-mails x {COST_PER_EMAIL:.2f}")
     print("  false positives are not pure waste - a share of them would have visited")
     print("  anyway; this figure therefore overstates the gain, and the incremental")
     print("  ledger in the next section removes those free riders. The design-based")
-    print("  estimate in section 5 also charges for every e-mail, including the ones")
+    print("  estimate in section 6 also charges for every e-mail, including the ones")
     print("  this subsample cannot see, so it is the conservative number to quote.")
 
     print("\nwhere the operating point sits (sweep on out-of-fold predictions, training set only):")
@@ -659,7 +900,7 @@ def main():
     print("  not tuned on the test set to flatter the selected model.")
 
     # ---------------- the three-by-two ledger ----------------
-    section("8. The decision ledger: what the policy spends and earns")
+    section("9. The decision ledger: what the policy spends and earns")
     ledger_rows = []
     raw_cost, raw_rev, raw_inc, raw_free = [], [], [], []
     for a in ["Mens E-Mail", "Womens E-Mail", CONTROL]:
@@ -696,10 +937,29 @@ def main():
           f"{free_rider_share * 100:.1f}%")
 
     # ---------------- stability ----------------
-    section("9. Stability and reconciliation checks")
-    print("a) single tree, retrained without 2% of the training rows:")
-    sub = X_train.sample(frac=0.98, random_state=3)
-    tree_alt = clone(tree_grid.best_estimator_).fit(sub, y_train.loc[sub.index])
+    section("10. Stability: does the recommendation move when the data move?")
+    print("a) every model, refitted on a random 90% of the training rows:")
+    print(f"   {'model':26s} {'actions changed':>16s} {'value before':>13s} {'after':>8s}")
+    sub = X_train.sample(frac=0.90, random_state=7)
+    for name, m in models.items():
+        p_full = predict_all_arms(m, X_test)
+        p_sub = predict_all_arms(clone(m).fit(sub, y_train.loc[sub.index]), X_test)
+        a_full, e_full, _ = decide({"Mens E-Mail": p_full["Mens E-Mail"],
+                                    "Womens E-Mail": p_full["Womens E-Mail"]}, p_full[CONTROL])
+        a_sub, e_sub, _ = decide({"Mens E-Mail": p_sub["Mens E-Mail"],
+                                  "Womens E-Mail": p_sub["Womens E-Mail"]}, p_sub[CONTROL])
+        changed = (a_full.values != a_sub.values).mean() * 100
+        print(f"   {name:26s} {changed:15.1f}% "
+              f"GBP {policy_value_model_implied(e_full):8.2f} "
+              f"GBP {policy_value_model_implied(e_sub):7.2f}")
+    print("   a model whose actions do not move is stable; a model whose actions move")
+    print("   is a model whose recommendation depends on which rows it happened to see.")
+    print("   XGBoost subsamples columns and rows at 100% by default, so a seed change")
+    print("   alone would not test it - the sample has to change, which is what this does.")
+
+    print("\nb) single tree, retrained without 2% of the training rows:")
+    sub2 = X_train.sample(frac=0.98, random_state=3)
+    tree_alt = clone(tree_grid.best_estimator_).fit(sub2, y_train.loc[sub2.index])
     p_full = predict_all_arms(tree_grid.best_estimator_, X_test)
     a1, e1, _ = decide({"Mens E-Mail": p_full["Mens E-Mail"],
                         "Womens E-Mail": p_full["Womens E-Mail"]}, p_full[CONTROL])
@@ -707,7 +967,7 @@ def main():
     a2, e2, _ = decide({"Mens E-Mail": p_alt["Mens E-Mail"],
                         "Womens E-Mail": p_alt["Womens E-Mail"]}, p_alt[CONTROL])
     changed = (a1.values != a2.values).mean() * 100
-    print(f"   actions that change: {changed:.1f}% of customers; "
+    print(f"   tuned tree: actions that change {changed:.1f}%; "
           f"value {policy_value_model_implied(e1):.2f} -> "
           f"{policy_value_model_implied(e2):.2f} GBP per customer")
 
@@ -715,23 +975,24 @@ def main():
     deep = Pipeline([("prep", prep_for_trees()),
                      ("clf", DecisionTreeClassifier(random_state=SEED))])
     deep.fit(X_train, y_train)
-    deep_alt = clone(deep).fit(sub, y_train.loc[sub.index])
+    deep_alt = clone(deep).fit(sub2, y_train.loc[sub2.index])
     pd_full = predict_all_arms(deep, X_test)
     pd_alt = predict_all_arms(deep_alt, X_test)
     ad1 = decide({"Mens E-Mail": pd_full["Mens E-Mail"],
                   "Womens E-Mail": pd_full["Womens E-Mail"]}, pd_full[CONTROL])[0]
     ad2 = decide({"Mens E-Mail": pd_alt["Mens E-Mail"],
                   "Womens E-Mail": pd_alt["Womens E-Mail"]}, pd_alt[CONTROL])[0]
-    print(f"   same test for a fully grown tree: "
-          f"{(ad1.values != ad2.values).mean() * 100:.1f}% of actions change")
+    print(f"   fully grown tree: {(ad1.values != ad2.values).mean() * 100:.1f}% of actions change")
+    print("   the tuned tree is stable because of the depth limit; the depth limit is")
+    print("   therefore a business control, not just a variance knob.")
 
-    print("\nb) model-predicted arm increments vs the randomised difference:")
+    print("\nc) model-predicted arm increments vs the randomised difference:")
     for a in ["Mens E-Mail", "Womens E-Mail"]:
         pred_inc = float((probs_te[a] - probs_te[CONTROL]).mean() * 100)
         obs_inc = (arm_rate[a] - arm_rate[CONTROL]) * 100
         print(f"  {a:14s} predicted {pred_inc:+5.2f}pp   observed {obs_inc:+5.2f}pp")
 
-    print("\nc) bootstrap 95% CI of the arm increment (is it above break-even?):")
+    print("\nd) bootstrap 95% CI of the arm increment (is the arm average above break-even?):")
     for a in ["Mens E-Mail", "Womens E-Mail"]:
         mask_a = (X["email_segment"] == a).values
         mask_c = (X["email_segment"] == CONTROL).values
@@ -742,58 +1003,78 @@ def main():
         lo, hi = np.percentile(diffs, [2.5, 97.5]) * 100
         print(f"  {a:14s} {(ya.mean() - yc.mean()) * 100:+5.2f}pp  "
               f"CI [{lo:+.2f}, {hi:+.2f}]  break-even {BREAKEVEN_PP:.1f}pp")
-
-    print("\nd) stability across random 90% samples of the training set:")
-    seed_vals = []
-    for s in [7, 21]:
-        sample = X_train.sample(frac=0.90, random_state=s)
-        m = clone(final).fit(sample, y_train.loc[sample.index])
-        p = predict_all_arms(m, X_test)
-        a_, e_, _ = decide({"Mens E-Mail": p["Mens E-Mail"],
-                            "Womens E-Mail": p["Womens E-Mail"]}, p[CONTROL])
-        seed_vals.append(round(policy_value_model_implied(e_), 3))
-    print(f"   value across samples: {seed_vals} GBP per customer")
+    print("  an interval that straddles break-even means the arm works on average but")
+    print("  not enough to pay for itself on average - only targeted mailing does.")
 
     # ---------------- feature importance ----------------
-    section("10. What the selected model relies on")
+    section("11. What the selected model relies on")
     if isinstance(final, Pipeline) and hasattr(final.named_steps["clf"], "feature_importances_"):
         names = final.named_steps["prep"].get_feature_names_out()
         imp = pd.Series(final.named_steps["clf"].feature_importances_, index=names)
-        imp = imp.sort_values(ascending=False).head(12)
-        print(imp.round(3).to_string())
+        print(imp.sort_values(ascending=False).head(12).round(3).to_string())
         print("\nIf a post-outcome or identifier column appears here, suspect a leak.")
+    elif isinstance(final, ArmInteractedLogit):
+        names = list(final.prep_.get_feature_names_out())
+        O = len(final.other_cols_)
+        labels = names[:O] + final.treat_cols_ + \
+                 [f"{n} x {t}" for t in final.treat_cols_ for n in names[:O]]
+        imp = pd.Series(final.clf_.coef_[0][:len(labels)], index=labels)
+        print("largest |coefficient| (standardised features):")
+        print(imp.abs().sort_values(ascending=False).head(12).to_string())
+        print("\nThe interaction terms carry the targeting signal; on their own the")
+        print("attribute terms only describe who visits, which is the free-rider problem.")
+    elif isinstance(final, Pipeline) and hasattr(final.named_steps["clf"], "coef_"):
+        names = final.named_steps["prep"].get_feature_names_out()
+        imp = pd.Series(final.named_steps["clf"].coef_[0], index=names)
+        print("largest |coefficient| (standardised features):")
+        print(imp.abs().sort_values(ascending=False).head(12).to_string())
+    else:
+        print("no impurity-based importance available for this model")
 
     # ---------------- deployment ----------------
-    section("11. Recommendation for the 12,000 next-campaign customers")
+    section("12. Recommendation for the 12,000 next-campaign customers")
+    print("note: next_campaign.csv carries email_segment and spend because its schema is")
+    print("copied from the test campaign; at decision time neither is known for these")
+    print("customers, so the recommendation does not condition on them. The file is not")
+    print("used to evaluate the model - visit is withheld there by design.")
     probs_dep = predict_all_arms(final, deploy[FEATURES])
     action_dep, ev_dep, _ = decide(
         {"Mens E-Mail": probs_dep["Mens E-Mail"],
          "Womens E-Mail": probs_dep["Womens E-Mail"]}, probs_dep[CONTROL])
 
-    p_sent = np.where(action_dep == "Mens E-Mail", probs_dep["Mens E-Mail"].values,
-                      np.where(action_dep == "Womens E-Mail",
-                               probs_dep["Womens E-Mail"].values, np.nan))
+    tau_dep = np.maximum(probs_dep["Mens E-Mail"].values,
+                         probs_dep["Womens E-Mail"].values) - probs_dep[CONTROL].values
     rec = pd.DataFrame({
         "Customer_ID": deploy_ids.values,
+        "p_visit_mens": probs_dep["Mens E-Mail"].values.round(4),
+        "p_visit_womens": probs_dep["Womens E-Mail"].values.round(4),
+        "p_visit_none": probs_dep[CONTROL].values.round(4),
+        "predicted_increment_pp": (tau_dep * 100).round(2),
         "recommended_action": action_dep.values,
-        "p_visit_if_sent": p_sent,
-        "p_visit_if_not_sent": probs_dep[CONTROL].values,
         "expected_profit_gbp": ev_dep.values.round(4),
     })
-    print(rec["recommended_action"].value_counts().to_string())
+    print("\n" + rec["recommended_action"].value_counts().to_string())
     print(f"\nsend rate {(action_dep != CONTROL).mean() * 100:.1f}%")
     print(f"expected profit GBP {ev_dep.mean():.2f} per customer, "
           f"GBP {ev_dep.sum():,.0f} for the whole batch")
-    print(f"compared with random three-way assignment: "
-          f"GBP {VALUE_PER_VISIT * np.mean(list(arm_rate.values())) - COST_PER_EMAIL * 2 / 3:.2f} per customer")
-    print(f"compared with no e-mail: GBP {VALUE_PER_VISIT * arm_rate[CONTROL]:.2f} per customer")
+    rand_val = VALUE_PER_VISIT * np.mean(list(arm_rate.values())) - COST_PER_EMAIL * 2 / 3
+    none_val = VALUE_PER_VISIT * arm_rate[CONTROL]
+    print(f"compared with random three-way assignment: GBP {rand_val:.2f} per customer")
+    print(f"compared with no e-mail: GBP {none_val:.2f} per customer")
+
+    quota_action = quota_policy(probs_dep)
+    quota_val, _ = value_of_actions(quota_action, probs_dep)
+    print(f"\nif the client keeps the 1:1:1 allocation (4,000 e-mails per creative):")
+    print(f"  expected profit GBP {quota_val:.2f} per customer "
+          f"(GBP {quota_val - rand_val:+.2f} vs random, GBP {ev_dep.mean() - quota_val:.2f} less than free assignment)")
+    print("  this is a scenario, not a claim about the file: it prices the design constraint.")
 
     out_csv = os.path.join(OUT_DIR, "next_campaign_recommendation.csv")
     rec.to_csv(out_csv, index=False)
     print(f"\nwritten: {out_csv}")
 
     # ---------------- figures ----------------
-    section("12. Figures")
+    section("13. Figures")
     write_figures(y_test, p_bar, probs_te, oof, X_test["email_segment"],
                   test_probs, best_name)
 
@@ -803,6 +1084,27 @@ def main():
 def cross_val_auc(model, X, y, cv):
     from sklearn.model_selection import cross_val_score
     return float(cross_val_score(model, X, y, cv=cv, scoring="roc_auc", n_jobs=-1).mean())
+
+
+def cv_auc_interacted(X, y, Cs, n_splits=5, seed=42):
+    """Manual cross-validation for the interacted model.
+
+    scikit-learn's roc_auc scorer chooses its own column from predict_proba and
+    does not recognise the custom estimator, so the folds are run by hand and the
+    positive-class column is selected explicitly.
+    """
+    strat = (y.astype(str) + "|" + X["email_segment"].astype(str)).values
+    skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=seed)
+    folds = list(skf.split(X, strat))
+    scores = {}
+    for C in Cs:
+        aucs = []
+        for tr, te in folds:
+            m = ArmInteractedLogit(C=C).fit(X.iloc[tr], y.iloc[tr])
+            aucs.append(roc_auc_score(y.iloc[te], m.predict_proba(X.iloc[te])[:, 1]))
+        scores[C] = float(np.mean(aucs))
+    best = max(scores, key=scores.get)
+    return best, scores[best], scores
 
 
 def write_figures(y_test, p_bar, probs_te, oof, arm_test, test_probs, best_name):
@@ -830,7 +1132,7 @@ def write_figures(y_test, p_bar, probs_te, oof, arm_test, test_probs, best_name)
     fig.savefig(os.path.join(fig_dir, "roc_pr.png"), dpi=150)
     plt.close(fig)
 
-    # 2. gain and lift, all four models so the curves can be compared
+    # 2. gain and lift, every model, so the curves can be compared
     share = np.arange(1, len(y_test) + 1) / len(y_test)
     fig, ax = plt.subplots(figsize=(6.5, 5))
     for name, p in test_probs.items():
@@ -843,7 +1145,7 @@ def write_figures(y_test, p_bar, probs_te, oof, arm_test, test_probs, best_name)
     ax.set_xlabel("Share of customers e-mailed (highest predicted increment first)")
     ax.set_ylabel("Share of all visits captured")
     ax.set_title("Cumulative gain")
-    ax.legend(fontsize=8)
+    ax.legend(fontsize=7)
     ax.grid(alpha=0.3)
     fig.tight_layout()
     fig.savefig(os.path.join(fig_dir, "cumulative_gain.png"), dpi=150)
