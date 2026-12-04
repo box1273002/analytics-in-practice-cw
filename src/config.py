@@ -9,6 +9,7 @@ from models.tree_models import (
 )
 from models.prob_models import train_naive_bayes
 from models.linear_models import train_svm
+from models.nn_models import train_nn
 from models.common import TrainingFunction
 
 
@@ -73,56 +74,65 @@ SEG_BINS = [0, 100, 200, 350, 500, 750, 1000, np.inf]
 # Feature masks for modelling.
 EXCLUDEABLE_FEATURES = {
     "identifiers": ["Customer_ID"],
-    "covariate": ["email_segment"],
+    # "covariate": ["email_segment"],
     "zero_variance": ["account"],
     "target": ["spend", "visit"],
-    "median_imputed": ["age", "recency", "satisfaction_score"],
-    "missing_flags": [
-        "age_missing",
-        "recency_missing",
-        "satisfaction_missing"
-    ],
+    # "median_imputed": ["age", "recency", "satisfaction_score"],
+    # "missing_flags": [
+    #     "age_missing",
+    #     "recency_missing",
+    #     "satisfaction_missing"
+    # ],
     "coarse": ["purchase_segment_ord"]
 }
 
 
 EVAL_MODELS: dict[str, tuple[TrainingFunction, dict | list]] = {
-    "random_forest": (
-        train_random_forest,
+    "nn": (
+        train_nn,
         {
-            "n_estimators": list(range(100, 251, 25)),
-            "min_samples_split": [2, 5, 10, 15, 20],
-        },
+            "width": [16, 32, 64, 128],
+            "n_layers": [1, 2, 3, 4],
+            "lr": [0.001, 0.005, 0.01]
+
+        }
     ),
-    "decision_tree": (
-        train_decision_tree,
-        {
-            "min_samples_split": [2, 5, 10, 15, 20],
-        },
-    ),
-    "xg_boost": (
-        train_xgboost,
-        {
-            "n_estimators": list(range(100, 251, 25)),
-            "learning_rate": [0.001, 0.01, 0.05, 0.1],
-        },
-    ),
-    "naive_bayes": (train_naive_bayes, {}),
-    "svm": (
-        train_svm,
-        [
-            {
-                "kernel": ["rbf", "linear", "sigmoid"],
-                "class_weight": ["balanced"],
-                "C": [0.01, 0.05, 0.1, 0.5]
-            },
-            {
-                "kernel": ["poly"],
-                "degree": [2, 3, 4, 5],
-                "class_weight": ["balanced"],
-                "C": [0.01, 0.05, 0.1, 0.5]
-            }]
-    )
+    # "random_forest": (
+    #     train_random_forest,
+    #     {
+    #         "n_estimators": list(range(100, 251, 25)),
+    #         "min_samples_split": [2, 5, 10, 15, 20],
+    #     },
+    # ),
+    # "decision_tree": (
+    #     train_decision_tree,
+    #     {
+    #         "min_samples_split": [2, 5, 10, 15, 20],
+    #     },
+    # ),
+    # "xg_boost": (
+    #     train_xgboost,
+    #     {
+    #         "n_estimators": list(range(100, 251, 25)),
+    #         "learning_rate": [0.001, 0.01, 0.05, 0.1],
+    #     },
+    # ),
+    # "naive_bayes": (train_naive_bayes, {}),
+    # "svm": (
+    #     train_svm,
+    #     [
+    #         {
+    #             "kernel": ["rbf", "linear", "sigmoid"],
+    #             "class_weight": ["balanced"],
+    #             "C": [0.01, 0.05, 0.1, 0.5]
+    #         },
+    #         {
+    #             "kernel": ["poly"],
+    #             "degree": [2, 3, 4, 5],
+    #             "class_weight": ["balanced"],
+    #             "C": [0.01, 0.05, 0.1, 0.5]
+    #         }]
+    # )
 
 }
 

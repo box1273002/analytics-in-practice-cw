@@ -1,0 +1,28 @@
+import torch
+import faulthandler
+
+faulthandler.enable()
+
+print("CPU test", flush=True)
+print("Threads:", torch.get_num_threads(), flush=True)
+
+# Test 1: Disable parallel execution
+torch.set_num_threads(1)
+torch.set_num_interop_threads(1)
+
+print("Testing basic arithmetic", flush=True)
+x = torch.randn(100, 100)
+print((x + x).mean(), flush=True)
+
+print("Testing matrix multiplication", flush=True)
+print((x @ x).mean(), flush=True)
+
+print("Testing linear layer", flush=True)
+layer = torch.nn.Linear(100, 50)
+print(layer(x).shape, flush=True)
+
+print("Testing convolution", flush=True)
+conv = torch.nn.Conv2d(3, 16, 3)
+print(conv(torch.randn(1, 3, 32, 32)).shape, flush=True)
+
+print("CPU tests passed", flush=True)
