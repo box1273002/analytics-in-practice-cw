@@ -91,11 +91,12 @@ EVAL_MODELS: dict[str, tuple[TrainingFunction, dict | list]] = {
     "nn": (
         train_nn,
         {
-            "width": [16],
-            "n_layers": [6],
-            "lr": [0.0001, 0.001],
+            "width": [32, 64, 128],
+            "n_layers": [2, 3, 4],
+            "lr": [0.0001, 0.001, 0.005],
             "epochs": [50, 100],
             "batch_size": [32, 64, 128],
+            "l2_lambda": [0.00001, 0.0001, 0.001]
 
         }
     ),
@@ -119,22 +120,22 @@ EVAL_MODELS: dict[str, tuple[TrainingFunction, dict | list]] = {
     #         "learning_rate": [0.001, 0.01, 0.05, 0.1],
     #     },
     # ),
-    # "naive_bayes": (train_naive_bayes, {}),
-    # "svm": (
-    #     train_svm,
-    #     [
-    #         {
-    #             "kernel": ["rbf", "linear", "sigmoid"],
-    #             "class_weight": ["balanced"],
-    #             "C": [0.01, 0.05, 0.1, 0.5]
-    #         },
-    #         {
-    #             "kernel": ["poly"],
-    #             "degree": [2, 3, 4, 5],
-    #             "class_weight": ["balanced"],
-    #             "C": [0.01, 0.05, 0.1, 0.5]
-    #         }]
-    # )
+    "naive_bayes": (train_naive_bayes, {}),
+    "svm": (
+        train_svm,
+        [
+            {
+                "kernel": ["rbf", "linear", "sigmoid"],
+                "class_weight": ["balanced"],
+                "C": [0.01, 0.05, 0.1, 0.5]
+            },
+            {
+                "kernel": ["poly"],
+                "degree": [2, 3, 4, 5],
+                "class_weight": ["balanced"],
+                "C": [0.01, 0.05, 0.1, 0.5]
+            }]
+    )
 
 }
 

@@ -53,6 +53,7 @@ def train_nn(
     lr = params["lr"]
     epochs = params["epochs"]
     batch_size = params["batch_size"]
+    l2_lambda = params["l2_lambda"]
 
     # To tensors and onto device
     X_tensor = torch.from_numpy(train_x)
@@ -64,7 +65,8 @@ def train_nn(
 
     optimizer = torch.optim.Adam(
         model.parameters(),
-        lr
+        lr,
+        weight_decay=l2_lambda
     )
 
     for epoch in range(epochs):
@@ -88,6 +90,7 @@ def train_nn(
             epoch_loss += loss.item()
             num_batches += 1
 
-        print(f"Epoch [{epoch+1}/{epochs}]")
-        print(f"Epoch Loss: {epoch_loss / num_batches:.4f}")
+        if epoch % 10 == 0:
+            print(f"Epoch [{epoch+1}/{epochs}]")
+            print(f"Epoch Loss: {epoch_loss / num_batches:.4f}")
     return ModelWrapper(model, pytorch_predict_data)
