@@ -22,6 +22,8 @@ def get_model_paths(results_dir: Path) -> list[tuple[Path, Path]]:
 
 
 def evaluate_models(X: npt.NDArray, y: npt.NDArray):
+    max_f1 = 0
+    max_info = None
     for model_path, info_path in get_model_paths(cfg.RESULTS_DIR):
         info_file = open(info_path, 'r')
         info = json.load(info_file)
@@ -47,3 +49,7 @@ def evaluate_models(X: npt.NDArray, y: npt.NDArray):
                 indent=4
             )
         )
+        if results["f1"] > max_f1:
+            max_f1 = results["f1"]
+            max_info = info
+    print(f"MAX {max_info}")

@@ -2,13 +2,14 @@ import torch
 import torch.nn as nn
 import numpy.typing as npt
 from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import Pipeline
 from models.common import ModelWrapper
-from torch.utils.data import DataLoader
 import numpy as np
 
 
 class FeedForwardNN(nn.Module):
-    def __init__(self, n_input: int, n_layers: int, width: int, imputer: SimpleImputer):
+    def __init__(self, n_input: int, n_layers: int, width: int, pipeline: Pipeline):
         super().__init__()
         layers: list[nn.Module] = [
             nn.Linear(n_input, width),
@@ -17,27 +18,19 @@ class FeedForwardNN(nn.Module):
             layers.append(nn.ReLU())
             layers.append(nn.Linear(width, width))
         layers.append(nn.Linear(width, 1))
-        layers.append(nn.Sigmoid())
 
         self.network = nn.Sequential(*layers)
-        self.imputer = imputer
+        self.pipeline = pipeline
 
     def forward(self, x):
         return self.network(x)
 
 
 def pytorch_predict_data(model: FeedForwardNN, x: npt.NDArray):
-    device = "cpu"
 
-    if torch.cuda.is_available():
-        device = "cuda"
-    elif torch.backends.mps.is_available():
-        device = "mps"
-    model.to(device)
-
-    x_imputed = np.array(model.imputer.transform(x)).astype(np.float32)
-    x_tensor = torch.from_numpy(x_imputed).to(device)
-    return model.forward(x_tensor).detach().cpu().numpy()
+    x_imputed = np.array(model.pipeline.transform(x)).astype(np.float32)
+    x_tensor = torch.from_numpy(x_imputed)
+    return torch.sigmoid(model(x_tensor)).detach().cpu().numpy()
 
 
 def train_nn(
@@ -46,54 +39,55 @@ def train_nn(
     params: dict
 ) -> ModelWrapper:
 
-    # Coverting everything into float32 numpy
-    imputer = SimpleImputer(strategy="median")
-    train_x = imputer.fit_transform(train_x)
-    train_y = train_y.astype(np.float64)
-    print(train_x.shape, train_x.dtype, np.max(train_x), np.min(train_x))
+    # Transforming
+    pipeline = Pipeline([
+        ("imputer", SimpleImputer(strategy="median")),
+        ("scaler", StandardScaler()),
+    ])
+    train_x = pipeline.fit_transform(train_x).astype(np.float32)
+    train_y = train_y.astype(np.float32)
 
     n_input = train_x.shape[1]
     width = params["width"]
     n_layers = params["n_layers"]
     lr = params["lr"]
-    epochs = 100
-    batch_size = 32
+    epochs = params["epochs"]
+    batch_size = params["batch_size"]
 
     # To tensors and onto device
     X_tensor = torch.from_numpy(train_x)
     y_tensor = torch.from_numpy(train_y).reshape(-1, 1)
-    print(
-        X_tensor.dtype,
-        X_tensor.shape,
-        torch.max(X_tensor).item(),
-        torch.min(X_tensor).item()
-    )
 
-    model = FeedForwardNN(n_input, n_layers, width, imputer)
-    criterion = nn.BCELoss()
+    model = FeedForwardNN(n_input, n_layers, width, pipeline)
+    model.network
+    criterion = nn.BCEWithLogitsLoss()
 
     optimizer = torch.optim.Adam(
         model.parameters(),
         lr
     )
-    print(X_tensor.device)
 
     for epoch in range(epochs):
+        epoch_loss = 0
+        num_batches = 0
         indices = torch.randperm(X_tensor.size(0))
         for start in range(0, X_tensor.size(0), batch_size):
-            # batch_indices = indices[start:start + batch_size]
+            batch_indices = indices[start:start + batch_size]
+            X_batch, y_batch = X_tensor[batch_indices], y_tensor[batch_indices]
 
             # Forward pass
-            predictions = model.forward(X_tensor)
+            predictions = model.forward(X_batch)
 
             # Calculate loss
-            loss = criterion(predictions, y_tensor)
+            loss = criterion(predictions, y_batch)
 
             # Backpropagation
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
+            epoch_loss += loss.item()
+            num_batches += 1
 
-            if (epoch) % 10 == 0:
-                print(f"Epoch [{epoch+1}/{epochs}], Loss: {loss.item():.4f}")
+        print(f"Epoch [{epoch+1}/{epochs}]")
+        print(f"Epoch Loss: {epoch_loss / num_batches:.4f}")
     return ModelWrapper(model, pytorch_predict_data)

@@ -91,25 +91,27 @@ EVAL_MODELS: dict[str, tuple[TrainingFunction, dict | list]] = {
     "nn": (
         train_nn,
         {
-            "width": [16, 32, 64, 128],
-            "n_layers": [1, 2, 3, 4],
-            "lr": [0.001, 0.005, 0.01]
+            "width": [16],
+            "n_layers": [6],
+            "lr": [0.0001, 0.001],
+            "epochs": [50, 100],
+            "batch_size": [32, 64, 128],
 
         }
     ),
-    # "random_forest": (
-    #     train_random_forest,
-    #     {
-    #         "n_estimators": list(range(100, 251, 25)),
-    #         "min_samples_split": [2, 5, 10, 15, 20],
-    #     },
-    # ),
-    # "decision_tree": (
-    #     train_decision_tree,
-    #     {
-    #         "min_samples_split": [2, 5, 10, 15, 20],
-    #     },
-    # ),
+    "random_forest": (
+        train_random_forest,
+        {
+            "n_estimators": list(range(100, 251, 25)),
+            "min_samples_split": [2, 5, 10, 15, 20],
+        },
+    ),
+    "decision_tree": (
+        train_decision_tree,
+        {
+            "min_samples_split": [2, 5, 10, 15, 20],
+        },
+    ),
     # "xg_boost": (
     #     train_xgboost,
     #     {
@@ -137,4 +139,4 @@ EVAL_MODELS: dict[str, tuple[TrainingFunction, dict | list]] = {
 }
 
 RESULTS_DIR = Path(__file__).parent.parent / "results"
-SAMPLING_OPTS = ["oversampling", "undersampling", None]
+SAMPLING_OPTS = ["oversampling"]
