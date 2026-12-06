@@ -7,9 +7,10 @@ from models.common import ModelWrapper, TrainingFunction
 import os
 import joblib
 import config as cfg
+from pathlib import Path
 
 
-def get_dump_path(model, hash_id: str):
+def get_dump_path(model: str, hash_id: str) -> tuple[Path, Path]:
     dir = cfg.RESULTS_DIR / model / hash_id
     return dir / "model.pkl", dir / "info.json"
 
@@ -23,7 +24,7 @@ def get_run_hash(identity: dict) -> tuple[str, bool]:
     return hash_id, exists
 
 
-def dump_result(hash_id: str, model: ModelWrapper, identity: dict):
+def dump_model(hash_id: str, model: ModelWrapper, identity: dict):
     model_path, info_path = get_dump_path(identity["model"], hash_id)
 
     model_path.parent.mkdir(parents=True, exist_ok=True)
@@ -38,37 +39,25 @@ def dump_result(hash_id: str, model: ModelWrapper, identity: dict):
     )
 
 
-def get_expanded(
-        eval_options: dict[str, tuple[TrainingFunction, dict | list]]
-) -> list[tuple[str, TrainingFunction, dict]]:
-    expanded: list[tuple[str, TrainingFunction, dict]] = []
-    for name, config in eval_options.items():
-        train, opts_list = config
-        if not isinstance(opts_list, list):
-            opts_list = [opts_list]
-        for opts in opts_list:
-            keys = opts.keys()
-            for values in product(*opts.values()):
-                expanded.append(
-                    (name, train, dict(zip(keys, values)))
-                )
-    return expanded
+def load_model(model: str, hash_id: str) -> ModelWrapper:
+    model_path, _ = get_dump_path(model, hash_id)
+    return joblib.load(model_path)
 
 
-def train_models(
+def train_model(
     X_train: npt.NDArray,
     y_train: npt.NDArray,
-    data_identity: dict
-) -> None:
-    for name, train, params in get_expanded(cfg.EVAL_MODELS):
-        identity = {
-            "model": name,
-            "params": params,
-            **data_identity
-        }
-        hash, exists = get_run_hash(identity)
-        if exists:
-            print(f"Skipping {name}, Params: {params}")
-            continue
-        print(f"Training {name}, Params: {params}, Data: {data_identity}")
-        dump_result(hash, train(X_train, y_train, params), identity)
+    identity: dict,
+    train_func: TrainingFunction
+) -> ModelWrapper:
+    info_string = f"Model: {identity["model"]}, Params: {
+        identity["params"]}, Data: {identity}"
+    hash, exists = get_run_hash(identity)
+    if exists:
+        print(f"Loading - {info_string}")
+        model = load_model(identity["model"], hash)
+    else:
+        print(f"Training - {info_string}")
+        model = train_func(X_train, y_train, identity["params"])
+        dump_model(hash, model, identity)
+    return model

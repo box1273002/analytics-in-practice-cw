@@ -13,12 +13,11 @@ import torch
 
 import pandas as pd
 from data_cleaning import clean
-from evaluation import evaluate_models
 from inspect_data import inspect_data
 import config as cfg
 from feature_extraction import extract_features, extract_labels
-from training import train_models
 from sampling import split_data, balance_data
+from finetuning import finetune_hyperparams, EVAL_MODELS
 
 
 # ----------------------------------------------------------------
@@ -79,14 +78,21 @@ def main():
         train_feat, train_labels)
 
     X_train, y_train = train_data
-
-    for method in cfg.SAMPLING_OPTS:
-        X_balanced, y_balanced = balance_data(X_train, y_train, method)
-        train_models(X_balanced, y_balanced,
-                     {"sampling_method": method})
-
+    X_balanced, y_balanced = balance_data(X_train, y_train, "oversampling")
+    train_func, params = EVAL_MODELS["random_forest"]
     X_test, y_test = test_data
-    evaluate_models(X_test, y_test)
+
+    finetune_hyperparams(X_balanced, X_test, y_balanced,
+                         y_test, train_func, params, "f1")
+
+    # for method in cfg.SAMPLING_OPTS:
+    #     X_balanced, y_balanced = balance_data(X_train, y_train, method)
+    #
+    #     train_models(X_balanced, y_balanced,
+    #                  {"sampling_method": method})
+    #
+    # X_test, y_test = test_data
+    # evaluate_models(X_test, y_test)
 
     return train_clean, deploy_clean
 

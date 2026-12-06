@@ -140,4 +140,4 @@ EVAL_MODELS: dict[str, tuple[TrainingFunction, dict | list]] = {
 }
 
 RESULTS_DIR = Path(__file__).parent.parent / "results"
-SAMPLING_OPTS = ["oversampling"]
+SAMPLING_OPTS = ["oversampling", "undersampling", None]

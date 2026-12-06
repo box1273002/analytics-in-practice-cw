@@ -1,6 +1,4 @@
-import config as cfg
 from pathlib import Path
-import json
 import numpy.typing as npt
 from sklearn.metrics import (
     accuracy_score,
@@ -9,7 +7,7 @@ from sklearn.metrics import (
     recall_score,
     roc_auc_score,
 )
-from models.common import predict
+from models.common import ModelWrapper
 
 
 def get_model_paths(results_dir: Path) -> list[tuple[Path, Path]]:
@@ -21,35 +19,16 @@ def get_model_paths(results_dir: Path) -> list[tuple[Path, Path]]:
     return models
 
 
-def evaluate_models(X: npt.NDArray, y: npt.NDArray):
-    max_f1 = 0
-    max_info = None
-    for model_path, info_path in get_model_paths(cfg.RESULTS_DIR):
-        info_file = open(info_path, 'r')
-        info = json.load(info_file)
-        info_file.close()
-        print(f"\n\nModel:{info["model"]}; Params: {
-              info["params"]}; Data: {info["sampling_method"]}")
-
-        y_pred = predict(X, model_path)
-        # Results scores
-        results = {}
-        results["accuracy"] = accuracy_score(y, y_pred > 0.5)
-        results["f1"] = f1_score(y, y_pred > 0.5)
-        results["precision"] = precision_score(y, y_pred > 0.5)
-        results["recall"] = recall_score(y, y_pred > 0.5)
-        results["roc_auc_score"] = roc_auc_score(y, y_pred)
-        info["results"] = results
-        for key, value in results.items():
-            print(f"{key}: {value}")
-        info_path.write_text(
-            json.dumps(
-                info,
-                sort_keys=True,
-                indent=4
-            )
-        )
-        if results["f1"] > max_f1:
-            max_f1 = results["f1"]
-            max_info = info
-    print(f"MAX {max_info}")
+def evaluate_model(
+        X_test: npt.NDArray,
+        y_test: npt.NDArray,
+        model: ModelWrapper,
+) -> dict:
+    y_pred = model.predict_data(X_test)
+    results = {}
+    results["accuracy"] = accuracy_score(y_test, y_pred > 0.5)
+    results["f1"] = f1_score(y_test, y_pred > 0.5)
+    results["precision"] = precision_score(y_test, y_pred > 0.5)
+    results["recall"] = recall_score(y_test, y_pred > 0.5)
+    results["roc_auc_score"] = roc_auc_score(y_test, y_pred)
+    return results
