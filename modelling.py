@@ -1,3 +1,7 @@
+import joblib
+import os
+import json
+import hashlib
 from pathlib import Path
 import pandas as pd
 import numpy as np
@@ -17,6 +21,7 @@ from sklearn.svm import SVC
 from sklearn.preprocessing import StandardScaler
 import torch
 import torch.nn as nn
+from sklearn.metrics import accuracy_score
 
 
 # ----------------------------------------------------------------
@@ -358,7 +363,7 @@ def balance_data(
 
 class ModelWrapper[T]:
     def __init__(self, model: T, predict_method: str):
-        if callable(getattr(self.model, predict_method, None)):
+        if not callable(getattr(model, predict_method, None)):
             raise ValueError(
                 f"Provided method '{
                     predict_method}' is not implement in provided model."
@@ -554,6 +559,72 @@ def train_nn(
 
 
 # ----------------------------------------------------------------
+# 6. Model Training / STORAGE
+# ----------------------------------------------------------------
+
+
+# 6.1 MODEL STORING / LOADING
+
+
+def get_run_hash(identity: dict) -> str:
+    return hashlib.sha256(
+        json.dumps(identity, sort_keys=True, default=str).encode()
+    ).hexdigest()[:12]
+
+
+def get_dump_path(identity: dict, results_dir: Path) -> tuple[Path, Path]:
+    dir = results_dir / identity["model"] / get_run_hash(identity)
+    return dir / "model.pkl", dir / "info.json"
+
+
+def model_exists(identity: dict, results_dir: Path) -> bool:
+    model_path, info_path = get_dump_path(identity, results_dir)
+    return os.path.isfile(model_path) and os.path.isfile(info_path)
+
+
+def load_model(identity: dict, results_dir: Path) -> ModelWrapper:
+    model_path, _ = get_dump_path(identity, results_dir)
+    return joblib.load(model_path)
+
+
+def dump_model(model: ModelWrapper, identity: dict, results_dir: Path):
+    model_path, info_path = get_dump_path(identity, results_dir)
+
+    model_path.parent.mkdir(parents=True, exist_ok=True)
+    joblib.dump(model, model_path)
+
+    info_path.write_text(
+        json.dumps(
+            identity,
+            sort_keys=True,
+            indent=4
+        )
+    )
+
+# 5.2 TRAINING / RETRIEVAL
+
+
+def train_model(
+    X_train: npt.NDArray,
+    y_train: npt.NDArray,
+    identity: dict,
+    train_func: TrainingFunction,
+    results_dir: Path
+) -> ModelWrapper:
+    info_string = f"Model: {identity["model"]}, Params: {
+        identity["params"]}, Data: {identity}"
+    exists = model_exists(identity, results_dir)
+    if exists:
+        print(f"Loading - {info_string}")
+        model = load_model(identity, results_dir)
+    else:
+        print(f"Training - {info_string}")
+        model = train_func(X_train, y_train, identity["params"])
+        dump_model(model, identity, results_dir)
+    return model
+
+
+# ----------------------------------------------------------------
 # X. Pipeline
 # ----------------------------------------------------------------
 TRAIN_FILE = Path.cwd() / "campaign_data.csv"
@@ -608,6 +679,9 @@ EXCLUDED_FEATURES = [
 
 # 4. SPLITING AND SAMPLING
 SAMPLING_OPTS = ["oversampling", "undersampling", None]
+
+# 6. Data loading
+RESULTS_DIR = Path(__file__) / "results"
 
 
 def main():
