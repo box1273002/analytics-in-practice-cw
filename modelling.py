@@ -6,6 +6,15 @@ from sklearn.model_selection import train_test_split
 from typing import Literal, cast
 from imblearn.over_sampling import RandomOverSampler
 from imblearn.under_sampling import RandomUnderSampler
+from collections.abc import Callable
+from sklearn.tree import DecisionTreeClassifier
+from sklearn.ensemble import RandomForestClassifier
+from xgboost import XGBClassifier
+from sklearn.naive_bayes import BernoulliNB
+from sklearn.pipeline import Pipeline
+from sklearn.impute import SimpleImputer
+from sklearn.svm import SVC
+from sklearn.preprocessing import StandardScaler
 
 
 # ----------------------------------------------------------------
@@ -333,6 +342,118 @@ def balance_data(
             return cast(DataPairs, sampler.fit_resample(X, y))
         case _:
             return X, y
+
+# ----------------------------------------------------------------
+# 5. Model Definitions
+# ----------------------------------------------------------------
+
+# 5.0 COMMON WRAPPER
+
+# This common wrapper creates a common interface for all the upcoming
+# Models allow the rest of the code to be mostly framework (e.g. sklearn
+# vs pytorch) agnostic.
+
+
+class ModelWrapper[T]:
+    def __init__(self, model: T, predict_method: str):
+        if callable(getattr(self.model, predict_method, None)):
+            raise ValueError(
+                f"Provided method '{
+                    predict_method}' is not implement in provided model."
+            )
+        self.model = model
+        self.predict_method = predict_method
+
+    def predict_data(self, X: npt.NDArray) -> npt.NDArray:
+        """
+        Calls prediction function of the wrapper. If its predict_proba
+        and produces a (n,2) array it returns P(Y=1).
+        """
+        predictions = getattr(self.model, self.predict_method)(X)
+        if self.predict_method == "predict_proba":
+            predictions = predictions[:, 1]
+        return predictions
+
+
+TrainingFunction = Callable[[npt.NDArray,
+                             npt.NDArray, dict], ModelWrapper]
+
+# 5.1 TREE MODELS
+
+
+def train_decision_tree(
+    train_x: npt.NDArray,
+    train_y: npt.NDArray,
+    params: dict
+) -> ModelWrapper:
+    """ """
+    model = DecisionTreeClassifier(random_state=42, **params)
+    model = model.fit(train_x, train_y)
+    return ModelWrapper(
+        model,
+        "predict_proba"
+    )
+
+
+def train_random_forest(
+    train_x: npt.NDArray,
+    train_y: npt.NDArray,
+    params: dict
+) -> ModelWrapper:
+    model = RandomForestClassifier(random_state=42, **params)
+    model = model.fit(train_x, train_y)
+    return ModelWrapper(
+        model,
+        "predict_proba"
+    )
+
+
+def train_xgboost(
+    train_x: npt.NDArray,
+    train_y: npt.NDArray,
+    params: dict
+) -> ModelWrapper:
+    model = XGBClassifier(**params)
+    model.fit(train_x, train_y)
+    return ModelWrapper(
+        model,
+        "predict_proba"
+    )
+
+# 5.3 BAYESIAN MODELS
+
+
+def train_naive_bayes(
+    train_x: npt.NDArray,
+    train_y: npt.NDArray,
+    params: dict
+) -> ModelWrapper:
+    pipeline = Pipeline([
+        ("imputer", SimpleImputer(strategy="median")),
+        ("model", BernoulliNB(**params))
+    ])
+    pipeline.fit(train_x, train_y)
+
+    return ModelWrapper(
+        pipeline,
+        "predict_proba"
+    )
+
+# 5.4 LINEAR MODELS
+
+
+def train_svm(
+    train_x: npt.NDArray,
+    train_y: npt.NDArray,
+    params: dict
+) -> ModelWrapper:
+    pipeline = Pipeline([
+        ("imputer", SimpleImputer(strategy="median")),
+        ("scaler", StandardScaler()),
+        ("model", SVC(**params, random_state=42))
+    ])
+    pipeline = pipeline.fit(train_x, train_y)
+    return ModelWrapper(pipeline, "predict")
 
 
 # ----------------------------------------------------------------
