@@ -2,6 +2,10 @@ from pathlib import Path
 import pandas as pd
 import numpy as np
 import numpy.typing as npt
+from sklearn.model_selection import train_test_split
+from typing import Literal, cast
+from imblearn.over_sampling import RandomOverSampler
+from imblearn.under_sampling import RandomUnderSampler
 
 
 # ----------------------------------------------------------------
@@ -262,7 +266,8 @@ def exclude_features(
         features: list[str]
 ) -> pd.DataFrame:
     df = df.copy()
-    df = df.drop(columns=features)
+    # Ignore failure to drop possibly visit column
+    df = df.drop(columns=features, errors="ignore")
     print("\n--- Dropped Features ---")
     print("\n".join(features))
     return df
@@ -283,6 +288,51 @@ def extract_features(
 
 def extract_labels(df: pd.DataFrame) -> npt.NDArray:
     return np.asarray(df["visit"])
+
+
+# ----------------------------------------------------------------
+# 4. Splitting and balancing
+# ----------------------------------------------------------------
+
+# Unfortunely because train_test_split + sampler can work with
+# both df and ndarray type casting is need to keep the type checker
+# happy.
+DataPairs = tuple[npt.NDArray, npt.NDArray]
+
+
+def split_data(
+        X: npt.NDArray,
+        y: npt.NDArray,
+) -> tuple[DataPairs, DataPairs, DataPairs]:
+    # Splitting between training and (test + eval)
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.3, random_state=42, stratify=y
+    )
+    X_test, X_eval, y_test, y_eval = train_test_split(
+        X_test, y_test, test_size=0.5, random_state=42, stratify=y_test
+    )
+    return (
+        cast(DataPairs, (X_train, y_train)),
+        cast(DataPairs, (X_test, y_test)),
+        cast(DataPairs, (X_eval, y_eval))
+    )
+
+
+def balance_data(
+        X: npt.NDArray,
+        y: npt.NDArray,
+        method: Literal["oversampling", "undersampling"] | None = None
+) -> DataPairs:
+
+    match method:
+        case "oversampling":
+            sampler = RandomOverSampler(random_state=42)
+            return cast(DataPairs, sampler.fit_resample(X, y))
+        case "undersampling":
+            sampler = RandomUnderSampler(random_state=42)
+            return cast(DataPairs, sampler.fit_resample(X, y))
+        case _:
+            return X, y
 
 
 # ----------------------------------------------------------------
@@ -338,16 +388,32 @@ EXCLUDED_FEATURES = [
     "visit"
 ]
 
+# 4. SPLITING AND SAMPLING
+SAMPLING_OPTS = ["oversampling", "undersampling", None]
+
 
 def main():
+    # 1. Load data
     raw_train = load_data(TRAIN_FILE)
     raw_deploy = load_data(DEPLOY_FILE)
+
+    # 2. Clean data
     train_clean, logs = clean(raw_train, SEG_BINS, CATEGORY_MAPPINGS, CAT_COLS)
     deploy_clean, _ = clean(raw_deploy,  SEG_BINS, CATEGORY_MAPPINGS, CAT_COLS)
     print("\n--- Cleaning log ---")
     for step, col, why in logs:
         print(f"  {step:18} {col:20} {why}")
-    train_feat = extract_features(train_clean, EXCLUDED_FEATURES, CAT_INFO)
+
+    # 3. Extract features
+    train_features = extract_features(train_clean, EXCLUDED_FEATURES, CAT_INFO)
+    train_labels = extract_labels(train_clean)
+
+    deploy_features = extract_features(
+        deploy_clean, EXCLUDED_FEATURES, CAT_INFO)
+
+    # 4.Split Data
+    train, test, eval = split_data(train_features, train_labels)
+    X_train, y_train = train
 
 
 if __name__ == "__main__":
