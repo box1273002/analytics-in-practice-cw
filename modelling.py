@@ -1,6 +1,8 @@
 from pathlib import Path
 import pandas as pd
 import numpy as np
+import numpy.typing as npt
+
 
 # ----------------------------------------------------------------
 # 1. Data Loading
@@ -158,6 +160,7 @@ def handle_missing_data(
 
 def handle_purchase_segment(
     df: pd.DataFrame,
+    seg_bins: list[float],
     logs: list[LogEntry],
 ) -> pd.DataFrame:
     """
@@ -166,6 +169,7 @@ def handle_purchase_segment(
     Keep the continuous purchase; rebuild an ordinal for reporting only
     """
     df = df.copy()
+    df["purchase_segment_ord"] = parse_segment(df, seg_bins)
     df = df.drop(columns=["purchase_segment"])
     logs.append(
         (
@@ -202,8 +206,9 @@ def handle_numeric_categories(
 
 def clean(
     df: pd.DataFrame,
-    cat_cols: list[str],
+    seg_bins: list[float],
     cat_mappings: dict[str, dict[int, str]],
+    cat_cols: list[str],
 ) -> tuple[pd.DataFrame, list[LogEntry]]:
     """Apply the cleaning decisions.
 
@@ -214,7 +219,7 @@ def clean(
     df = df.copy()
 
     df = handle_missing_data(df, logs)
-    df = handle_purchase_segment(df, logs)
+    df = handle_purchase_segment(df, seg_bins, logs)
     df = handle_numeric_categories(df, cat_mappings, logs)
 
     # Nominal categories declared explicitly
@@ -222,6 +227,62 @@ def clean(
         df[c] = df[c].astype("category")
 
     return df, logs
+
+
+# ----------------------------------------------------------------
+# 3. Feature Extraction
+# ----------------------------------------------------------------
+
+def onehot_encode_categories(df: pd.DataFrame, cat_info: list[dict]):
+    df = df.copy()
+    for col_info in cat_info:
+        if not col_info["name"] in df.columns:
+            continue
+        dummies = pd.get_dummies(
+            df[col_info["name"]],
+            prefix=col_info["name"],
+            dtype=int
+        )
+        if "dummy" in col_info.keys():
+            dummies = dummies.drop(
+                columns=f"{col_info["name"]}_{col_info["dummy"]}"
+            )
+        if "comb" in col_info.keys():
+            mask = dummies.pop(
+                f"{col_info["name"]}_{col_info["comb"]}"
+            )
+            dummies.loc[mask, :] = 1
+        df = df.drop(columns=col_info["name"])
+        df = pd.concat([df, dummies], axis=1)
+    return df
+
+
+def exclude_features(
+        df: pd.DataFrame,
+        features: list[str]
+) -> pd.DataFrame:
+    df = df.copy()
+    df = df.drop(columns=features)
+    print("\n--- Dropped Features ---")
+    print("\n".join(features))
+    return df
+
+
+def extract_features(
+    df: pd.DataFrame,
+    excluded_features: list[str],
+    cat_info: list[dict]
+) -> npt.NDArray:
+    df = df.copy()
+    df = exclude_features(df, excluded_features)
+    df = onehot_encode_categories(df, cat_info)
+    print("\n--- Extracted Features ---")
+    print("\n".join(df.columns))
+    return np.asarray(df)
+
+
+def extract_labels(df: pd.DataFrame) -> npt.NDArray:
+    return np.asarray(df["visit"])
 
 
 # ----------------------------------------------------------------
@@ -244,6 +305,7 @@ CAT_INFO = [
     },
     {
         "name": "channel",
+        "dummy": "Unknown",
         "comb": "Multichannel"
     },
     {
@@ -264,15 +326,28 @@ CAT_COLS = [col["name"] for col in CAT_INFO]
 # purchase_segment bands, used to rebuild the ordinal from the purchase amount
 SEG_BINS = [0, 100, 200, 350, 500, 750, 1000, np.inf]
 
+EXCLUDED_FEATURES = [
+    # Identifier
+    "Customer_ID",
+    # Zero Variance
+    "account",
+    # Coarse
+    "purchase_segment_ord",
+    # Target
+    "spend",
+    "visit"
+]
+
 
 def main():
     raw_train = load_data(TRAIN_FILE)
     raw_deploy = load_data(DEPLOY_FILE)
-    train_clean, log = clean(raw_train, CAT_COLS, CATEGORY_MAPPINGS)
-    deploy_clean, _ = clean(raw_deploy, CAT_COLS, CATEGORY_MAPPINGS)
+    train_clean, logs = clean(raw_train, SEG_BINS, CATEGORY_MAPPINGS, CAT_COLS)
+    deploy_clean, _ = clean(raw_deploy,  SEG_BINS, CATEGORY_MAPPINGS, CAT_COLS)
     print("\n--- Cleaning log ---")
-    for step, col, why in log:
+    for step, col, why in logs:
         print(f"  {step:18} {col:20} {why}")
+    train_feat = extract_features(train_clean, EXCLUDED_FEATURES, CAT_INFO)
 
 
 if __name__ == "__main__":
