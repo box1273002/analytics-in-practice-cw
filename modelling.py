@@ -21,7 +21,12 @@ from sklearn.svm import SVC
 from sklearn.preprocessing import StandardScaler
 import torch
 import torch.nn as nn
-from sklearn.metrics import accuracy_score
+import optuna
+from sklearn.metrics import (
+    accuracy_score,
+    f1_score,
+    average_precision_score
+)
 
 
 # ----------------------------------------------------------------
@@ -601,7 +606,7 @@ def dump_model(model: ModelWrapper, identity: dict, results_dir: Path):
         )
     )
 
-# 5.2 TRAINING / RETRIEVAL
+# 6.2 TRAINING / RETRIEVAL
 
 
 def train_model(
@@ -612,7 +617,7 @@ def train_model(
     results_dir: Path
 ) -> ModelWrapper:
     info_string = f"Model: {identity["model"]}, Params: {
-        identity["params"]}, Data: {identity}"
+        identity["params"]}, Data: {identity["data_balancer"]}"
     exists = model_exists(identity, results_dir)
     if exists:
         print(f"Loading - {info_string}")
@@ -623,10 +628,74 @@ def train_model(
         dump_model(model, identity, results_dir)
     return model
 
+# ----------------------------------------------------------------
+# 7. Hyperparameter Tuning
+# ----------------------------------------------------------------
+
+
+def get_trial_identity(trial: optuna.Trial, opts: dict) -> dict:
+    run_params = {}
+    for param, dist in opts["params"].items():
+        if callable(dist):
+            run_params[param] = dist(trial)
+        else:
+            run_params[param] = dist
+    return {
+        "model": opts["model"],
+        "data_balancer": opts["data_balancer"](trial),
+        "params": run_params
+
+    }
+
+
+def finetune_hyperparams(
+    X_train,
+    X_test,
+    y_train,
+    y_test,
+    train_func: TrainingFunction,
+    opts: dict,
+    eval_metric: Literal["accuracy", "f1", "average_precision"],
+    n_trials: int
+) -> dict:
+    def objective(trial: optuna.Trial) -> float:
+        # Get options
+        trial_identity = get_trial_identity(trial, opts)
+
+        # Run training
+
+        X_balanced, y_balanced = balance_data(
+            X_train,
+            y_train,
+            trial_identity["data_balancer"]
+        )
+        model = train_model(
+            X_balanced,
+            y_balanced,
+            trial_identity,
+            train_func, Path.cwd() / "results"
+        )
+        y_pred = model.predict_data(X_test)
+        print(y_pred)
+        match eval_metric:
+            case "accuracy":
+                return accuracy_score(y_test, y_pred > 0.5)
+            case "f1":
+                return f1_score(y_test, y_pred > 0.5)
+            case "average_precision":
+                return average_precision_score(y_test, y_pred)
+
+    study = optuna.create_study(direction="maximize")
+    study.optimize(objective, n_trials)
+    print(f"Best parameters: {study.best_params}")
+    print(f"Best score: {study.best_value}")
+    return study.best_params
+
 
 # ----------------------------------------------------------------
-# X. Pipeline
+# X. Config
 # ----------------------------------------------------------------
+
 TRAIN_FILE = Path.cwd() / "campaign_data.csv"
 DEPLOY_FILE = Path.cwd() / "next_campaign.csv"
 CATEGORY_MAPPINGS = {
@@ -683,6 +752,51 @@ SAMPLING_OPTS = ["oversampling", "undersampling", None]
 # 6. Data loading
 RESULTS_DIR = Path(__file__) / "results"
 
+# 7. Model Finetuning
+EVAL_MODELS = {
+    # "nn": (
+    #     train_nn,
+    #     {
+    #         "width": lambda trial: trial.suggest_int("width", 32, 128),
+    #         "n_layers": lambda trial: trial.suggest_int("n_layers", 2, 6),
+    #         "lr": lambda trial: trial.suggest_float("lr", 0.0001, 0.1, log=True),
+    #         "epochs": lambda trial: trial.suggest_int("epochs", 50, 150),
+    #         "batch_size": lambda trial: trial.suggest_int("batch_size", 32, 256),
+    #         "l2_lambda": lambda trial: trial.suggest_float("l2_lambda", 0.00001, 0.01, log=True)
+    #     }
+    # ),
+    # "naive_bayes": (train_naive_bayes, {}),
+    "decision_tree": (
+        train_decision_tree,
+        {
+            "min_samples_split": lambda trial: trial.suggest_int("min_sample_split", 2, 25),
+            "max_depth": lambda trial: trial.suggest_int("max_depth", 2, 25),
+        },
+    ),
+    "random_forest": (
+        train_random_forest,
+        {
+            "n_estimators": lambda trial: trial.suggest_int("n_estimators", 50, 300),
+            "min_samples_split": lambda trial: trial.suggest_int("min_sample_split", 2, 25),
+            "max_depth": lambda trial: trial.suggest_int("max_depth", 2, 25),
+        },
+    ),
+    "xg_boost": (
+        train_xgboost,
+        {
+            "n_estimators": lambda trial: trial.suggest_int("n_estimators", 50, 300),
+            "min_samples_split": lambda trial: trial.suggest_int("min_sample_split", 2, 25),
+            "max_depth": lambda trial: trial.suggest_int("max_depth", 2, 25),
+            "learning_rate": lambda trial: trial.suggest_float("learning_rate", 0.0001, 0.1, log=True)
+        },
+    ),
+}
+
+
+# ----------------------------------------------------------------
+# X. Pipeline
+# ----------------------------------------------------------------
+
 
 def main():
     # 1. Load data
@@ -706,6 +820,26 @@ def main():
     # 4.Split Data
     train, test, eval = split_data(train_features, train_labels)
     X_train, y_train = train
+    X_test, y_test = test
+    for name, (train_func, params) in EVAL_MODELS.items():
+        opts = {
+            "model": name,
+            "params": params,
+            "data_balancer": lambda trial: trial.suggest_categorical(
+                "data_sampling",
+                SAMPLING_OPTS
+            ),
+        }
+        finetune_hyperparams(
+            X_train,
+            X_test,
+            y_train,
+            y_test,
+            train_func,
+            opts,
+            "f1",
+            50
+        )
 
 
 if __name__ == "__main__":
