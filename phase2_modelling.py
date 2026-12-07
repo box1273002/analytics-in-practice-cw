@@ -26,6 +26,12 @@ Design (see the group's modelling note and the decision log):
     spend > 0 implies visit = 1). Neither is used as an input, and the file is not
     used to evaluate the model. The system outputs three counterfactual
     probabilities per customer and the action they imply.
+  * Two evaluation curves answer different questions and only one is evidence of
+    targeting. The captured-visits curve is an operational KPI: it counts every
+    visitor, including the ones no e-mail would have moved, so a demand model can
+    win it. The cumulative-uplift curve (treated minus control, ranked by
+    predicted increment) is the targeting result, and the Qini coefficient
+    summarises it.
 
 Path: set AIP_DATA_DIR to the folder holding the two CSV files, or replace the
       placeholder below.
@@ -465,6 +471,47 @@ def gain_table(model_probs, y, shares=(0.1, 0.2, 0.3)):
     return pd.DataFrame(rows)
 
 
+def uplift_curve(tau, y, arm_observed, control=CONTROL):
+    """Cumulative uplift curve of a ranking, and the Qini area under it.
+
+    Walking down a ranking, the gain curve counts the visits it contains. This
+    curve counts only the visits the e-mail caused: at every depth k it compares
+    the visits observed among treated customers with the visits that would have
+    happened among the same number of customers had none been treated. A customer
+    who would have visited anyway therefore contributes to neither numerator,
+    which is what makes the curve a targeting measure rather than a demand measure.
+
+    The control group is reweighted by N_t(k)/N_c(k) because the design is 2:1
+    treated to control; without the reweighting the curve would drift with the arm
+    mix inside the ranked prefix instead of with the ranking itself.
+
+    Q(k) = Y_t(k) - Y_c(k) * N_t(k) / N_c(k)   extra visits caused by treating
+    Qini = mean over k of Q(k) / N            extra visits per customer, 0 = random
+    """
+    yv = np.asarray(y, dtype=float)
+    treated = (np.asarray(arm_observed) != control).astype(float)
+    order = np.argsort(-np.asarray(tau, dtype=float))
+    yv, treated = yv[order], treated[order]
+    y_t = np.cumsum(yv * treated)
+    y_c = np.cumsum(yv * (1.0 - treated))
+    n_t = np.cumsum(treated)
+    n_c = np.cumsum(1.0 - treated)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        q = np.where(n_c > 0, y_t - y_c * n_t / np.where(n_c > 0, n_c, 1.0), 0.0)
+    rate_t = y_t / np.maximum(n_t, 1.0)
+    rate_c = y_c / np.maximum(n_c, 1.0)
+    total = float(rate_t[-1] - rate_c[-1]) if len(q) else 0.0
+    return {"q": q, "rate_t": rate_t, "rate_c": rate_c,
+            "qini": float(np.mean(q)) / len(yv), "total_uplift": total}
+
+
+def uplift_at(u, shares):
+    """Uplift over control, as a probability fraction, at given coverage shares."""
+    n = len(u["rate_t"])
+    return [float(u["rate_t"][max(int(s * n) - 1, 0)] - u["rate_c"][max(int(s * n) - 1, 0)])
+            for s in shares]
+
+
 # ----------------------------------------------------------------
 # 7. Main
 # ----------------------------------------------------------------
@@ -816,6 +863,32 @@ def main():
     print("\nthe same three cut-offs across all models:")
     print(gain_table(test_probs, y_test).to_string(index=False))
 
+    # The gain table above counts every visitor. This block counts only the
+    # visitors the e-mail caused, which is the quantity a targeting decision buys;
+    # the two tables together are the evidence for the design note in the header.
+    print("\nuplift curve: ranked by predicted increment, any e-mail versus no e-mail")
+    s_best = float((action_te != CONTROL).mean())
+    uplift_scores = {}
+    for name, p in test_probs.items():
+        t_p = (np.maximum(p["Mens E-Mail"].values, p["Womens E-Mail"].values)
+               - p[CONTROL].values)
+        u = uplift_curve(t_p, y_test, X_test["email_segment"])
+        uplift_scores[name] = (u, uplift_at(u, [0.1, 0.2, 0.3, s_best]))
+    print(f"{'model':26s} {'Qini':>8s} {'@10%':>8s} {'@20%':>8s} {'@30%':>8s} {'@send':>8s}")
+    for name in test_probs:
+        q_, v_ = uplift_scores[name]
+        print(f"{name:26s} {q_['qini']:8.4f} "
+              + " ".join(f"{x * 100:6.1f}pp" for x in v_))
+    u_best = uplift_scores[best_name][0]
+    print("  Qini = average height of the cumulative-uplift curve divided by the number")
+    print("  of customers, so it reads as extra visits per customer; 0.0000 means the")
+    print(f"  ranking is no better than random. Sending to everyone gives "
+          f"{u_best['total_uplift'] * 100:.2f}pp")
+    print("  at full coverage, which is the same endpoint for every model - only the")
+    print("  shape differs, and that shape is what the ranking is being judged on.")
+    print("  the gain curve above answers 'how many visits', this answers 'do we find the")
+    print("  customers the e-mail changes'; only the second is evidence of targeting.")
+
     print("\nvalidation in the segment the policy most wants to e-mail (top decile of predicted visit rate):")
     top = p_bar >= p_bar.quantile(0.90)
     for a in ARMS:
@@ -1132,23 +1205,47 @@ def write_figures(y_test, p_bar, probs_te, oof, arm_test, test_probs, best_name)
     fig.savefig(os.path.join(fig_dir, "roc_pr.png"), dpi=150)
     plt.close(fig)
 
-    # 2. gain and lift, every model, so the curves can be compared
+    # 2. targeting efficiency (visits captured) and cumulative uplift (persuadables)
+    #    Left: how many visits the ranking captures - an operational KPI that mixes
+    #    sure things with persuadables. Right: the treated-versus-control uplift at
+    #    the same coverage - the only curve that shows whether the ranking finds the
+    #    customers the e-mail actually changes.
     share = np.arange(1, len(y_test) + 1) / len(y_test)
-    fig, ax = plt.subplots(figsize=(6.5, 5))
+    ref_uplift = float(y_test.values[(arm_test.values != CONTROL)].mean() -
+                       y_test.values[(arm_test.values == CONTROL)].mean()) * 100
+    fig, axes = plt.subplots(1, 2, figsize=(12.4, 4.9))
     for name, p in test_probs.items():
         t = np.maximum(p["Mens E-Mail"].values, p["Womens E-Mail"].values) - p[CONTROL].values
         yv = y_test.values[np.argsort(-t)]
         cum = np.cumsum(yv) / yv.sum()
-        ax.plot(share, cum, label=name,
-                lw=1.9 if name == best_name else 1.2)
-    ax.plot([0, 1], [0, 1], "--", color="grey", label="random targeting")
-    ax.set_xlabel("Share of customers e-mailed (highest predicted increment first)")
-    ax.set_ylabel("Share of all visits captured")
-    ax.set_title("Cumulative gain")
-    ax.legend(fontsize=7)
-    ax.grid(alpha=0.3)
+        axes[0].plot(share, cum, label=name, lw=1.9 if name == best_name else 1.2)
+    axes[0].plot([0, 1], [0, 1], "--", color="grey", label="random targeting")
+    axes[0].set_xlabel("Share of customers e-mailed (highest predicted increment first)")
+    axes[0].set_ylabel("Share of all visits captured")
+    axes[0].set_title("Cumulative visits captured (targeting efficiency)")
+    axes[0].legend(fontsize=7)
+    axes[0].grid(alpha=0.3)
+
+    #    below ~5% coverage only a few hundred treated customers remain, so the
+    #    running difference is dominated by small-sample noise; the panel therefore
+    #    starts at 5% and lets the axis scale to the data.
+    grid = np.searchsorted(share, np.linspace(0.05, 1.0, 60))
+    for name, p in test_probs.items():
+        t = np.maximum(p["Mens E-Mail"].values, p["Womens E-Mail"].values) - p[CONTROL].values
+        u = uplift_curve(t, y_test, arm_test)
+        axes[1].plot(share[grid], (u["rate_t"] - u["rate_c"])[grid] * 100,
+                     label=name, lw=1.9 if name == best_name else 1.2)
+    axes[1].plot([0, 1], [0, ref_uplift], "--", color="grey",
+                 label="no targeting (flat uplift)")
+    axes[1].axhline(0, color="black", lw=0.8)
+    axes[1].set_xlim(0, 1)
+    axes[1].set_xlabel("Share of customers e-mailed (highest predicted increment first)")
+    axes[1].set_ylabel("Uplift over control (percentage points)")
+    axes[1].set_title("Cumulative uplift (who is persuadable)")
+    axes[1].legend(fontsize=7)
+    axes[1].grid(alpha=0.3)
     fig.tight_layout()
-    fig.savefig(os.path.join(fig_dir, "cumulative_gain.png"), dpi=150)
+    fig.savefig(os.path.join(fig_dir, "uplift_and_gain.png"), dpi=150)
     plt.close(fig)
 
     # 3. expected profit against the cost of an e-mail
