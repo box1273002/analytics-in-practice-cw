@@ -74,9 +74,36 @@ warnings.filterwarnings("ignore", message=".*sklearn.utils.parallel.delayed.*")
 # ----------------------------------------------------------------
 # 1. Configuration
 # ----------------------------------------------------------------
-DATA_DIR = os.environ.get("AIP_DATA_DIR", "path/to/dataset")
 TRAIN_FILE = "campaign_data.csv"
 DEPLOY_FILE = "next_campaign.csv"
+
+
+def find_data_dir():
+    """Folder that holds the two CSVs: AIP_DATA_DIR if usable, else look around.
+
+    The two files ship next to the script, so the normal case needs no environment
+    variable at all; AIP_DATA_DIR only exists for running the file from elsewhere.
+    """
+    env = os.environ.get("AIP_DATA_DIR")
+    if env and all(os.path.isfile(os.path.join(env, f))
+                   for f in (TRAIN_FILE, DEPLOY_FILE)):
+        return env
+    here = os.getcwd()
+    candidates = [here, os.path.dirname(here),
+                  os.path.join(here, "dataset"),
+                  os.path.join(here, "assignment",
+                               "IB9BW0_Group Assignment Files", "dataset")]
+    if "__file__" in globals():
+        root = os.path.dirname(os.path.abspath(__file__))
+        candidates[:0] = [root, os.path.join(root, "dataset")]
+    for c in candidates:
+        if all(os.path.isfile(os.path.join(c, f))
+               for f in (TRAIN_FILE, DEPLOY_FILE)):
+            return c
+    return env or here
+
+
+DATA_DIR = find_data_dir()
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs")
 
 COST_PER_EMAIL = 3.50        # board figure: cost of one campaign e-mail
@@ -120,8 +147,9 @@ def check_data_dir():
     if missing:
         raise FileNotFoundError(
             f"Could not find {', '.join(missing)} in DATA_DIR = {DATA_DIR!r}.\n"
-            f"Set AIP_DATA_DIR to the folder that holds the two CSV files, e.g.\n"
-            f'    export AIP_DATA_DIR="path/to/dataset"')
+            f"Put the two CSV files next to this script (the usual case), or set\n"
+            f"AIP_DATA_DIR to the folder that holds them:\n"
+            f'    export AIP_DATA_DIR="/path/to/dataset"')
 
 
 def load(name):
