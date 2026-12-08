@@ -64,7 +64,7 @@ from sklearn.metrics import (average_precision_score, brier_score_loss,
 from sklearn.model_selection import GridSearchCV, StratifiedKFold, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
-from sklearn.tree import DecisionTreeClassifier
+from sklearn.tree import DecisionTreeClassifier, export_text, plot_tree
 
 from xgboost import XGBClassifier
 
@@ -543,6 +543,21 @@ def uplift_at(u, shares):
 # ----------------------------------------------------------------
 # 7. Main
 # ----------------------------------------------------------------
+def save_fig(fig, name):
+    """Write one diagnostic figure and close it, so later plots stay separate."""
+    fig_dir = os.path.join(OUT_DIR, "figures")
+    os.makedirs(fig_dir, exist_ok=True)
+    fig.savefig(os.path.join(fig_dir, name), dpi=150)
+    plt.close(fig)
+
+
+def pretty_name(name):
+    """Drop the column-transformer prefix so rules read as business rules."""
+    text = name.replace("num__", "").replace("cat__", "")
+    text = text.replace("email_segment_", "arm: ")
+    return text.replace("_", " ")
+
+
 def main():
     check_data_dir()
     os.makedirs(OUT_DIR, exist_ok=True)
@@ -652,7 +667,7 @@ def main():
     tree = Pipeline([("prep", prep_for_trees()),
                      ("clf", DecisionTreeClassifier(random_state=SEED))])
     tree_grid = GridSearchCV(
-        tree, {"clf__max_depth": [3, 4, 5, 6], "clf__min_samples_leaf": [20, 50, 100]},
+        tree, {"clf__max_depth": [3, 4, 5, 6, 7], "clf__min_samples_leaf": [20, 50, 100]},
         cv=cv, scoring="roc_auc", n_jobs=-1, error_score="raise")
     tree_grid.fit(X_train, y_train)
     print(f"Decision tree                best {tree_grid.best_params_}, "
@@ -745,6 +760,112 @@ def main():
     print("  choice of impurity measure is not what limits a single tree - the limit is")
     print("  that the tree optimises the purity of visit, not the increment.")
 
+    # ---------------- inside each model ----------------
+    # Section 3 chose the models. This section opens them up, one parameter path
+    # and one picture at a time, so that every choice above can be traced back to
+    # something visible rather than to a single number in a grid result.
+    section("3b. Inside each model: the tuning path, the rules, the weights")
+
+    print("\ndecision tree: depth against training and cross-validated AUC")
+    print("(min_samples_leaf held at 50 so that only depth moves)")
+    depths = list(range(1, 16))
+    tr_path, cv_path = [], []
+    for d in depths:
+        p = clone(tree_grid.best_estimator_).set_params(
+            clf__max_depth=d, clf__min_samples_leaf=50)
+        tr_path.append(roc_auc_score(
+            y_train, p.fit(X_train, y_train).predict_proba(X_train)[:, 1]))
+        cv_path.append(cross_val_auc(p, X_train, y_train, cv))
+    best_d = depths[int(np.argmax(cv_path))]
+    chosen_d = int(tree_grid.best_params_["clf__max_depth"])
+    print(f"{'depth':>5s} {'train AUC':>10s} {'CV AUC':>8s}")
+    for d, tr, cvv in zip(depths, tr_path, cv_path):
+        mark = ""
+        if d == chosen_d:
+            mark += "  <- chosen by the grid"
+        if d == best_d and d != chosen_d:
+            mark += "  <- highest CV"
+        print(f"{d:5d} {tr:10.3f} {cvv:8.3f}{mark}")
+
+    fig, ax = plt.subplots(figsize=(7.2, 4.2))
+    ax.plot(depths, tr_path, marker="o", color="#c0392b", label="training set")
+    ax.plot(depths, cv_path, marker="o", color="#2471a3", label="5-fold cross-validation")
+    ax.axhline(0.5, ls="--", color="grey", lw=1, label="random guessing (AUC 0.5)")
+    ax.axvline(chosen_d, ls=":", color="grey", lw=1.2, label=f"depth chosen ({chosen_d})")
+    ax.set_xlabel("maximum depth of the tree")
+    ax.set_ylabel("AUC")
+    ax.set_title("Decision tree: where depth stops buying generalisation")
+    ax.legend(fontsize=8)
+    ax.grid(alpha=0.3)
+    fig.tight_layout()
+    save_fig(fig, "tree_depth_curve.png")
+    print("  the two curves separate after the marked depth: the extra depth is")
+    print("  memory of the training rows, not a better ranking of new ones.")
+
+    print("\nthe tree's first three levels: rules, not coefficients")
+    tree_pipe = tree_grid.best_estimator_
+    tree_names = [str(x) for x in tree_pipe.named_steps["prep"].get_feature_names_out()]
+    tree_disp = [pretty_name(n) for n in tree_names]
+    print(export_text(tree_pipe.named_steps["clf"], feature_names=tree_disp,
+                      max_depth=3, decimals=2))
+
+    fig, ax = plt.subplots(figsize=(18, 9))
+    plot_tree(tree_pipe.named_steps["clf"], max_depth=3, feature_names=tree_disp,
+              class_names=["no visit", "visit"], filled=True, rounded=True,
+              proportion=True, fontsize=8, ax=ax)
+    fig.tight_layout()
+    save_fig(fig, "tree_top3.png")
+    print("  read the root split, not the leaves: it separates 'who visits at all',")
+    print("  which is the same question the e-mail already answers for the whole arm.")
+
+    print("\nwhich column wins the top box? (best single split, entropy gain)")
+    prep_t = clone(tree_pipe.named_steps["prep"]).fit(X_train)
+    Z_t = prep_t.transform(X_train)
+    Z_t = np.asarray(Z_t, dtype=float)
+    rows = []
+    for j, nm in enumerate(tree_disp):
+        stump = DecisionTreeClassifier(criterion="entropy", max_depth=1, random_state=SEED)
+        stump.fit(Z_t[:, [j]], y_train)
+        t = stump.tree_
+        if t.node_count == 1:
+            rows.append({"feature": nm, "cut": np.nan, "info_gain": 0.0})
+        else:
+            n = t.n_node_samples
+            gain = t.impurity[0] - (n[1] * t.impurity[1] + n[2] * t.impurity[2]) / n[0]
+            rows.append({"feature": nm, "cut": float(t.threshold[0]),
+                         "info_gain": float(gain)})
+    ig = pd.DataFrame(rows).sort_values("info_gain", ascending=False)
+    print(ig.head(10).round(4).to_string(index=False))
+    print("  a stump only sees one column at a time, so this is the value of the very")
+    print("  first split - which is why the root is a customer attribute, not the arm.")
+
+    print("\nlogistic regression: C against training and cross-validated AUC")
+    print(f"{'C':>8s} {'train AUC':>10s} {'CV AUC':>8s}")
+    for C in [0.001, 0.01, 0.1, 1.0, 10.0]:
+        p = clone(logreg_grid.best_estimator_).set_params(clf__C=C)
+        tr = roc_auc_score(y_train, p.fit(X_train, y_train).predict_proba(X_train)[:, 1])
+        cvv = cross_val_auc(p, X_train, y_train, cv)
+        mark = "  <- chosen" if abs(C - best_C) < 1e-12 else ""
+        print(f"{C:8.3f} {tr:10.3f} {cvv:8.3f}{mark}")
+    print("  C only trades bias for variance; no value of C lets a main-effects")
+    print("  model give the same customer a different increment per arm.")
+
+    print("\nXGBoost: learning rate against depth (5-fold mean AUC)")
+    res_x = pd.DataFrame(xgb_grid.cv_results_)
+    tab_x = res_x.pivot_table(index="param_clf__learning_rate",
+                              columns="param_clf__max_depth",
+                              values="mean_test_score").round(4)
+    tab_x.index.name, tab_x.columns.name = "learning rate", "max depth"
+    print(tab_x.to_string())
+
+    print("\nrandom forest: leaf size against features per split (5-fold mean AUC)")
+    res_r = pd.DataFrame(rf_grid.cv_results_)
+    tab_r = res_r.pivot_table(index="param_clf__min_samples_leaf",
+                              columns="param_clf__max_features",
+                              values="mean_test_score").round(4)
+    tab_r.index.name, tab_r.columns.name = "min samples leaf", "max features"
+    print(tab_r.to_string())
+
     # ---------------- read the linear model ----------------
     section("4. What the linear model says (reference coding, control arm as baseline)")
     cats = explicit_categories(train)
@@ -765,6 +886,31 @@ def main():
         print(f"  {k:44s} {attrs[k]:+.4f}")
     print("  continuous columns are scaled, so these are per standard deviation;")
     print("  0/1 columns are scaled too, so a coefficient is not a per-unit change.")
+
+    # The same numbers as a picture. Left panel: the arm moves everyone by one
+    # amount. Right panel: the attributes decide who starts high. That asymmetry
+    # is the visual version of "a main-effects model cannot personalise an arm".
+    arm_vals = [coef["cat__email_segment_Mens E-Mail"],
+                coef["cat__email_segment_Womens E-Mail"]]
+    attrs_c = coef.drop([c for c in coef.index if c.startswith("cat__email_segment_")])
+    attrs_top = attrs_c.reindex(attrs_c.abs().sort_values(ascending=False).index)[:12][::-1]
+
+    fig, axes = plt.subplots(1, 2, figsize=(12.6, 4.6),
+                             gridspec_kw={"width_ratios": [1, 3.2]})
+    axes[0].barh(["Mens", "Womens"], arm_vals, color="#7d3c98", height=0.45)
+    axes[0].axvline(0, color="black", lw=0.8)
+    axes[0].set_title("one coefficient per arm")
+    axes[0].set_xlabel("log-odds vs No E-Mail")
+    axes[0].tick_params(labelsize=9)
+
+    axes[1].barh(attrs_top.index, attrs_top.values,
+                 color=["#c0392b" if v > 0 else "#2471a3" for v in attrs_top.values])
+    axes[1].axvline(0, color="black", lw=0.8)
+    axes[1].set_title("customer attributes: who is already likely to visit")
+    axes[1].set_xlabel("coefficient (standardised where continuous)")
+    axes[1].tick_params(labelsize=8)
+    fig.tight_layout()
+    save_fig(fig, "logreg_coefs.png")
 
     # ---------------- out-of-fold policy on the training set ----------------
     section("5. Choose the model on out-of-fold predictions (training set only)")
