@@ -1,2 +1,5 @@
 .venv/**
 .DS_Store
+anaconda_projects/
+__pycache__/
+.ipynb_checkpoints/
