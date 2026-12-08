@@ -1,7 +1,3 @@
-import joblib
-import os
-import json
-import hashlib
 from pathlib import Path
 import pandas as pd
 import numpy as np
@@ -13,20 +9,26 @@ from imblearn.under_sampling import RandomUnderSampler
 from collections.abc import Callable
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import RandomForestClassifier
-from xgboost import XGBClassifier
 from sklearn.naive_bayes import BernoulliNB
 from sklearn.pipeline import Pipeline
 from sklearn.impute import SimpleImputer
 from sklearn.svm import SVC
 from sklearn.preprocessing import StandardScaler
+from xgboost import XGBClassifier
 import torch
 import torch.nn as nn
 import optuna
 from sklearn.metrics import (
     accuracy_score,
+    auc,
     f1_score,
-    average_precision_score
+    average_precision_score,
+    precision_recall_curve,
+    recall_score,
+    roc_auc_score,
+    roc_curve
 )
+import matplotlib.pyplot as plt
 
 
 # ----------------------------------------------------------------
@@ -298,13 +300,13 @@ def extract_features(
     df: pd.DataFrame,
     excluded_features: list[str],
     cat_info: list[dict]
-) -> npt.NDArray:
+) -> tuple[npt.NDArray, list[str]]:
     df = df.copy()
     df = exclude_features(df, excluded_features)
     df = onehot_encode_categories(df, cat_info)
     print("\n--- Extracted Features ---")
     print("\n".join(df.columns))
-    return np.asarray(df)
+    return np.asarray(df), list(df.columns)
 
 
 def extract_labels(df: pd.DataFrame) -> npt.NDArray:
@@ -318,13 +320,20 @@ def extract_labels(df: pd.DataFrame) -> npt.NDArray:
 # Unfortunely because train_test_split + sampler can work with
 # both df and ndarray type casting is need to keep the type checker
 # happy.
-DataPairs = tuple[npt.NDArray, npt.NDArray]
+SamplingOpts = Literal["oversampling", "undersampling", None]
 
 
 def split_data(
         X: npt.NDArray,
         y: npt.NDArray,
-) -> tuple[DataPairs, DataPairs, DataPairs]:
+) -> tuple[
+    npt.NDArray,
+    npt.NDArray,
+    npt.NDArray,
+    npt.NDArray,
+    npt.NDArray,
+    npt.NDArray
+]:
     # Splitting between training and (test + eval)
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=0.3, random_state=42, stratify=y
@@ -333,9 +342,12 @@ def split_data(
         X_test, y_test, test_size=0.5, random_state=42, stratify=y_test
     )
     return (
-        cast(DataPairs, (X_train, y_train)),
-        cast(DataPairs, (X_test, y_test)),
-        cast(DataPairs, (X_eval, y_eval))
+        cast(npt.NDArray, X_train),
+        cast(npt.NDArray, X_test),
+        cast(npt.NDArray, X_eval),
+        cast(npt.NDArray, y_train),
+        cast(npt.NDArray, y_test),
+        cast(npt.NDArray, y_eval),
     )
 
 
@@ -343,15 +355,21 @@ def balance_data(
         X: npt.NDArray,
         y: npt.NDArray,
         method: Literal["oversampling", "undersampling"] | None = None
-) -> DataPairs:
+) -> tuple[npt.NDArray, npt.NDArray]:
 
     match method:
         case "oversampling":
             sampler = RandomOverSampler(random_state=42)
-            return cast(DataPairs, sampler.fit_resample(X, y))
+            return cast(
+                tuple[npt.NDArray, npt.NDArray],
+                sampler.fit_resample(X, y)
+            )
         case "undersampling":
             sampler = RandomUnderSampler(random_state=42)
-            return cast(DataPairs, sampler.fit_resample(X, y))
+            return cast(
+                tuple[npt.NDArray, npt.NDArray],
+                sampler.fit_resample(X, y)
+            )
         case _:
             return X, y
 
@@ -492,12 +510,12 @@ class FeedForwardNN(nn.Module):
         self.pipeline = pipeline
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.forward(x)
+        return self.network(x)
 
     def predict(self, x: npt.NDArray) -> npt.NDArray:
         x_imputed = np.array(self.pipeline.transform(x)).astype(np.float32)
         x_tensor = torch.from_numpy(x_imputed)
-        return torch.sigmoid(self.network(x_tensor)).detach().cpu().numpy()
+        return torch.sigmoid(self.forward(x_tensor)).detach().cpu().numpy()
 
 
 def train_nn(
@@ -505,6 +523,8 @@ def train_nn(
     train_y: npt.NDArray,
     params: dict
 ) -> ModelWrapper:
+    np.random.seed(42)
+    torch.manual_seed(42)
 
     # Transforming
     pipeline = Pipeline([
@@ -564,138 +584,222 @@ def train_nn(
 
 
 # ----------------------------------------------------------------
-# 6. Model Training / STORAGE
+# 6. Model Training
 # ----------------------------------------------------------------
 
-
-# 6.1 MODEL STORING / LOADING
-
-
-def get_run_hash(identity: dict) -> str:
-    return hashlib.sha256(
-        json.dumps(identity, sort_keys=True, default=str).encode()
-    ).hexdigest()[:12]
-
-
-def get_dump_path(identity: dict, results_dir: Path) -> tuple[Path, Path]:
-    dir = results_dir / identity["model"] / get_run_hash(identity)
-    return dir / "model.pkl", dir / "info.json"
-
-
-def model_exists(identity: dict, results_dir: Path) -> bool:
-    model_path, info_path = get_dump_path(identity, results_dir)
-    return os.path.isfile(model_path) and os.path.isfile(info_path)
-
-
-def load_model(identity: dict, results_dir: Path) -> ModelWrapper:
-    model_path, _ = get_dump_path(identity, results_dir)
-    return joblib.load(model_path)
-
-
-def dump_model(model: ModelWrapper, identity: dict, results_dir: Path):
-    model_path, info_path = get_dump_path(identity, results_dir)
-
-    model_path.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(model, model_path)
-
-    info_path.write_text(
-        json.dumps(
-            identity,
-            sort_keys=True,
-            indent=4
-        )
-    )
-
-# 6.2 TRAINING / RETRIEVAL
+class TrainingOptions:
+    def __init__(
+        self,
+        params: dict,
+        balancer: SamplingOpts
+    ) -> None:
+        self.params = params
+        self.balancer: SamplingOpts = balancer
 
 
 def train_model(
     X_train: npt.NDArray,
     y_train: npt.NDArray,
-    identity: dict,
     train_func: TrainingFunction,
-    results_dir: Path
+    opts: TrainingOptions
 ) -> ModelWrapper:
-    info_string = f"Model: {identity["model"]}, Params: {
-        identity["params"]}, Data: {identity["data_balancer"]}"
-    exists = model_exists(identity, results_dir)
-    if exists:
-        print(f"Loading - {info_string}")
-        model = load_model(identity, results_dir)
-    else:
-        print(f"Training - {info_string}")
-        model = train_func(X_train, y_train, identity["params"])
-        dump_model(model, identity, results_dir)
+    X_balanced, y_balanced = balance_data(
+        X_train,
+        y_train,
+        opts.balancer
+    )
+    model = train_func(
+        X_balanced,
+        y_balanced,
+        opts.params
+    )
     return model
+
 
 # ----------------------------------------------------------------
 # 7. Hyperparameter Tuning
 # ----------------------------------------------------------------
 
-
-def get_trial_identity(trial: optuna.Trial, opts: dict) -> dict:
-    run_params = {}
-    for param, dist in opts["params"].items():
-        if callable(dist):
-            run_params[param] = dist(trial)
-        else:
-            run_params[param] = dist
-    return {
-        "model": opts["model"],
-        "data_balancer": opts["data_balancer"](trial),
-        "params": run_params
-
+def finetune_hyperparams(
+    X_train: npt.NDArray,
+    X_test: npt.NDArray,
+    y_train: npt.NDArray,
+    y_test: npt.NDArray,
+    train_func: TrainingFunction,
+    params: dict,
+    sampling_opts: list[SamplingOpts],
+    n_trials: int
+) -> tuple[ModelWrapper, float, dict]:
+    best = {
+        "model": None,
+        "score": 0,
     }
 
-
-def finetune_hyperparams(
-    X_train,
-    X_test,
-    y_train,
-    y_test,
-    train_func: TrainingFunction,
-    opts: dict,
-    eval_metric: Literal["accuracy", "f1", "average_precision"],
-    n_trials: int
-) -> dict:
-    def objective(trial: optuna.Trial) -> float:
+    def objective(trial: optuna.Trial, best: dict) -> float:
         # Get options
-        trial_identity = get_trial_identity(trial, opts)
+        run_params = {}
+        for param, dist in params.items():
+            if callable(dist):
+                run_params[param] = dist(trial)
+            else:
+                run_params[param] = dist
+        balancer = trial.suggest_categorical(
+            "data_balancer", sampling_opts
+        )
 
-        # Run training
-
-        X_balanced, y_balanced = balance_data(
-            X_train,
-            y_train,
-            trial_identity["data_balancer"]
+        # Train model
+        opts = TrainingOptions(
+            run_params,
+            cast(SamplingOpts, balancer)
         )
         model = train_model(
-            X_balanced,
-            y_balanced,
-            trial_identity,
-            train_func, Path.cwd() / "results"
+            X_train,
+            y_train,
+            train_func,
+            opts
         )
-        y_pred = model.predict_data(X_test)
-        print(y_pred)
-        match eval_metric:
-            case "accuracy":
-                return accuracy_score(y_test, y_pred > 0.5)
-            case "f1":
-                return f1_score(y_test, y_pred > 0.5)
-            case "average_precision":
-                return average_precision_score(y_test, y_pred)
 
-    study = optuna.create_study(direction="maximize")
-    study.optimize(objective, n_trials)
+        # Test model
+        y_pred = model.predict_data(X_test)
+        score = average_precision_score(y_test, y_pred)
+        if score > best["score"]:
+            best["model"] = model
+            best["score"] = score
+        return score
+
+    study = optuna.create_study(
+        direction="maximize",
+        sampler=optuna.samplers.TPESampler(seed=42)
+    )
+    study.optimize(lambda trial: objective(trial, best), n_trials)
     print(f"Best parameters: {study.best_params}")
     print(f"Best score: {study.best_value}")
-    return study.best_params
+    return cast(ModelWrapper, best["model"]), cast(float, best["score"]), study.best_params
+
+# ----------------------------------------------------------------
+# X. Plotting data
+# ----------------------------------------------------------------
+
+
+def plot_roc_curve(
+        models: dict[str, ModelWrapper],
+        X: npt.NDArray,
+        y: npt.NDArray,
+        output_dir: Path
+) -> None:
+    fig, ax = plt.subplots(figsize=(8, 6))
+
+    ax.set_xlabel('False Positive Rate')
+    ax.set_ylabel('True Positive Rate')
+    ax.set_title('ROC Curve')
+    ax.set_xlim([0.0, 1.0])
+    ax.set_ylim([0.0, 1.05])
+
+    ax.plot([0, 1], [0, 1], 'k--', label='Baseline')
+
+    for name, model in models.items():
+        y_score = model.predict_data(X)
+
+        fpr, tpr, thresholds = roc_curve(y, y_score)
+        roc_auc = auc(fpr, tpr)
+
+        ax.plot(
+            fpr,
+            tpr,
+            label=f'{name} (AUC = {roc_auc:.3f})'
+        )
+
+    ax.legend(loc='lower right')
+    fig.tight_layout()
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output_dir / 'roc_curve.png', dpi=300, bbox_inches='tight')
+
+    plt.close(fig)
+
+
+def plot_pr_curve(
+        models: dict[str, ModelWrapper],
+        X: npt.NDArray,
+        y: npt.NDArray,
+        output_dir: Path
+) -> None:
+    fig, ax = plt.subplots(figsize=(8, 6))
+
+    ax.set_xlabel('Recall')
+    ax.set_ylabel('Precision')
+    ax.set_title('Precision-Recall Curve')
+    ax.set_xlim([0.0, 1.0])
+    ax.set_ylim([0.0, 1.05])
+
+    baseline = np.mean(y)
+    ax.axhline(
+        y=baseline,
+        color='gray',
+        linestyle='--',
+        label=f'Random baseline ({baseline:.3f})'
+    )
+
+    for name, model in models.items():
+        y_score = model.predict_data(X)
+
+        precision, recall, thresholds = precision_recall_curve(y, y_score)
+        avg_precision = average_precision_score(y, y_score)
+
+        ax.plot(
+            recall,
+            precision,
+            label=f'{name} (AP = {avg_precision:.3f})'
+        )
+
+    ax.legend(loc='lower left')
+    fig.tight_layout()
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    fig.savefig(output_dir / 'pr_curve.png', dpi=300, bbox_inches='tight')
+
+    plt.close(fig)
+
+# ----------------------------------------------------------------
+# X. Select outcomes
+# ----------------------------------------------------------------
+
+
+def recommend_actions(
+    model: ModelWrapper,
+    X_deploy: npt.NDArray,
+    feats: list[str],
+    email_cost: float,
+    spend_per_visit: float
+):
+
+    email_indices = [i for i, feat in enumerate(
+        feats) if "email_segment" in feat]
+
+    expected_vals = []
+    actions = np.array(["No E-Mail", "Mens E-Mail", "Womens E-Mail"])
+    for action in actions:
+        cost = 0 if "No Email" else email_cost
+        copy = X_deploy.copy()
+        # Reset so all email indices are zero (Mens email false womens false)
+        copy[:, email_indices] = 0
+
+        # Set the action to true
+        action_indexs = [i for i, feat in enumerate(
+            feats) if action in feat]
+        copy[:, action_indexs] = 1
+
+        # get expected value
+        probs = model.predict_data(copy)
+        expected_vals.append(probs * spend_per_visit - cost)
+    stack = np.stack(expected_vals, axis=1)
+
+    return list(actions[np.argmax(stack, axis=1)]), np.max(stack, axis=1)
 
 
 # ----------------------------------------------------------------
 # X. Config
 # ----------------------------------------------------------------
-
 TRAIN_FILE = Path.cwd() / "campaign_data.csv"
 DEPLOY_FILE = Path.cwd() / "next_campaign.csv"
 CATEGORY_MAPPINGS = {
@@ -747,29 +851,35 @@ EXCLUDED_FEATURES = [
 ]
 
 # 4. SPLITING AND SAMPLING
-SAMPLING_OPTS = ["oversampling", "undersampling", None]
-
-# 6. Data loading
-RESULTS_DIR = Path(__file__) / "results"
+SAMPLING_OPTS: list[SamplingOpts] = ["oversampling", "undersampling"]
 
 # 7. Model Finetuning
-EVAL_MODELS = {
-    # "nn": (
-    #     train_nn,
+EVAL_MODELS: dict[str, tuple[TrainingFunction, dict]] = {
+    # "svm": (
+    #     train_svm,
     #     {
-    #         "width": lambda trial: trial.suggest_int("width", 32, 128),
-    #         "n_layers": lambda trial: trial.suggest_int("n_layers", 2, 6),
-    #         "lr": lambda trial: trial.suggest_float("lr", 0.0001, 0.1, log=True),
-    #         "epochs": lambda trial: trial.suggest_int("epochs", 50, 150),
-    #         "batch_size": lambda trial: trial.suggest_int("batch_size", 32, 256),
-    #         "l2_lambda": lambda trial: trial.suggest_float("l2_lambda", 0.00001, 0.01, log=True)
+    #         "kernel": lambda trial: trial.suggest_categorical("kernel", ["rbf", "linear", "sigmoid"]),
+    #         "degree": lambda trial: trial.suggest_int("degree", 2, 5),
+    #         "C": lambda trial: trial.suggest_float("C", 0, 1)
+    #
     #     }
     # ),
-    # "naive_bayes": (train_naive_bayes, {}),
+    "nn": (
+        train_nn,
+        {
+            "width": lambda trial: trial.suggest_int("width", 32, 128),
+            "n_layers": lambda trial: trial.suggest_int("n_layers", 2, 6),
+            "lr": lambda trial: trial.suggest_float("lr", 0.0001, 0.1, log=True),
+            "epochs": lambda trial: trial.suggest_int("epochs", 50, 150),
+            "batch_size": lambda trial: trial.suggest_int("batch_size", 32, 256),
+            "l2_lambda": lambda trial: trial.suggest_float("l2_lambda", 0.00001, 0.01, log=True)
+        }
+    ),
+    "naive_bayes": (train_naive_bayes, {}),
     "decision_tree": (
         train_decision_tree,
         {
-            "min_samples_split": lambda trial: trial.suggest_int("min_sample_split", 2, 25),
+            "min_samples_split": lambda trial: trial.suggest_int("min_samples_split", 2, 25),
             "max_depth": lambda trial: trial.suggest_int("max_depth", 2, 25),
         },
     ),
@@ -777,7 +887,7 @@ EVAL_MODELS = {
         train_random_forest,
         {
             "n_estimators": lambda trial: trial.suggest_int("n_estimators", 50, 300),
-            "min_samples_split": lambda trial: trial.suggest_int("min_sample_split", 2, 25),
+            "min_samples_split": lambda trial: trial.suggest_int("min_samples_split", 2, 25),
             "max_depth": lambda trial: trial.suggest_int("max_depth", 2, 25),
         },
     ),
@@ -785,12 +895,17 @@ EVAL_MODELS = {
         train_xgboost,
         {
             "n_estimators": lambda trial: trial.suggest_int("n_estimators", 50, 300),
-            "min_samples_split": lambda trial: trial.suggest_int("min_sample_split", 2, 25),
-            "max_depth": lambda trial: trial.suggest_int("max_depth", 2, 25),
-            "learning_rate": lambda trial: trial.suggest_float("learning_rate", 0.0001, 0.1, log=True)
+            "learning_rate": lambda trial: trial.suggest_float("learning_rate", 0.0001, 0.1, log=True),
         },
     ),
 }
+NUM_TRIALS = 50
+
+OUTPUT_DIR = Path(__file__).parent / "output"
+
+COST_PER_EMAIL = 3.50  # cost per email sent
+# average customer spend per visit
+SPEND_PER_VISIT = 93.0
 
 
 # ----------------------------------------------------------------
@@ -798,7 +913,7 @@ EVAL_MODELS = {
 # ----------------------------------------------------------------
 
 
-def main():
+def main(hyperparameters: dict[str, dict] = {}):
     # 1. Load data
     raw_train = load_data(TRAIN_FILE)
     raw_deploy = load_data(DEPLOY_FILE)
@@ -811,35 +926,79 @@ def main():
         print(f"  {step:18} {col:20} {why}")
 
     # 3. Extract features
-    train_features = extract_features(train_clean, EXCLUDED_FEATURES, CAT_INFO)
+    train_features, _ = extract_features(
+        train_clean, EXCLUDED_FEATURES, CAT_INFO)
     train_labels = extract_labels(train_clean)
 
-    deploy_features = extract_features(
+    deploy_features, feats = extract_features(
         deploy_clean, EXCLUDED_FEATURES, CAT_INFO)
 
-    # 4.Split Data
-    train, test, eval = split_data(train_features, train_labels)
-    X_train, y_train = train
-    X_test, y_test = test
+    # 4. Split Data
+    X_train, X_test, X_eval, y_train, y_test, y_eval = split_data(
+        train_features, train_labels)
+
+    models: dict[str, ModelWrapper] = {}
+    model_scores: dict[str, float] = {}
+    # 5/6. Training hyperparameters finetuning
     for name, (train_func, params) in EVAL_MODELS.items():
-        opts = {
-            "model": name,
-            "params": params,
-            "data_balancer": lambda trial: trial.suggest_categorical(
-                "data_sampling",
-                SAMPLING_OPTS
-            ),
-        }
-        finetune_hyperparams(
-            X_train,
-            X_test,
-            y_train,
-            y_test,
-            train_func,
-            opts,
-            "f1",
-            50
-        )
+        if name in hyperparameters.keys():
+            opts = TrainingOptions(
+                balancer=params.pop("data_balancer"),
+                params=params
+            )
+            models[name] = train_model(
+                X_train,
+                y_train,
+                train_func,
+                opts
+            )
+        else:
+            result = finetune_hyperparams(
+                X_train,
+                X_test,
+                y_train,
+                y_test,
+                train_func,
+                params,
+                SAMPLING_OPTS,
+                NUM_TRIALS
+            )
+            models[name], model_scores[name], hyperparameters[name] = result
+
+    # Extracting the best model before using the eval data
+    best_name = max(model_scores, key=lambda key: model_scores[key])
+    print(f"Best Model: {best_name}; Params: {
+          hyperparameters[best_name]}; Score: {model_scores[best_name]}"
+          )
+    best_model = models[best_name]
+
+    # Plot model performance
+    plot_roc_curve(
+        models,
+        X_eval,
+        y_eval,
+        OUTPUT_DIR
+    )
+    plot_pr_curve(
+        models,
+        X_eval,
+        y_eval,
+        OUTPUT_DIR
+    )
+    # Still needs to be reworked
+    recommendations, ev = recommend_actions(
+        best_model,
+        deploy_features,
+        feats,
+        COST_PER_EMAIL,
+        SPEND_PER_VISIT
+    )
+    recommendation = pd.DataFrame({
+        "Customer_ID": deploy_clean.pop("Customer_ID"),
+        "EV": ev,
+        "Action": recommendations,
+    })
+    recommendation.to_csv(OUTPUT_DIR / "recommendation.csv")
 
 
 if __name__ == "__main__":
